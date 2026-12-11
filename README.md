@@ -73,6 +73,29 @@ git push origin v1.0.1
 O workflow em `.github/workflows/release.yml` compila o `.exe` e publica automaticamente no GitHub Releases.
 Se o repositório tiver outro nome, ajuste `REPO_PADRAO` em `src/updater.rs`.
 
+## Testar a verificação de atualizações
+
+Há um repositório separado só para testes, com uma release fictícia `v9.9.9`:
+<https://github.com/JooJinT3/mia-launcher-rs-test>
+
+Pelo app:
+
+1. Abra **Configurações → Atualizações**.
+2. No campo **Repositório**, use `JooJinT3/mia-launcher-rs-test`.
+3. Clique em **Verificar atualizações**.
+4. Resultado esperado: **Nova versão disponível: v9.9.9**.
+5. Depois do teste, volte o campo para `JooJinT3/mia-launcher-rs`.
+
+Pela linha de comando:
+
+```powershell
+mia-launcher-rs.exe --check-update JooJinT3/mia-launcher-rs-test
+```
+
+Saída esperada: `RESULTADO: ATUALIZAÇÃO DISPONÍVEL`.
+
+O passo a passo completo está em [TESTE_ATUALIZACAO.md](TESTE_ATUALIZACAO.md).
+
 ## Estrutura
 
 ```

@@ -29,6 +29,11 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--selftest") {
         std::process::exit(selftest());
     }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--check-update") {
+        let repo = args.get(i + 1).map(|s| s.as_str()).unwrap_or(updater::REPO_PADRAO);
+        std::process::exit(check_update(repo));
+    }
     // modo gráfico: desanexa o console que o Windows abre junto com o exe
     unsafe {
         windows_sys::Win32::System::Console::FreeConsole();
@@ -50,6 +55,29 @@ fn main() -> eframe::Result<()> {
 }
 
 // ---------------------------------------------------------------- selftest
+fn check_update(repo: &str) -> i32 {
+    println!("== MIA Launcher — verificação de atualização ==");
+    println!("Repositório: {repo}");
+    println!("Versão atual: {}", updater::versao_atual());
+    match updater::buscar(repo) {
+        Ok(r) => {
+            println!("Última release: {}", r.tag);
+            println!("Página: {}", r.url);
+            if updater::mais_nova(&r.tag, updater::versao_atual()) {
+                println!("RESULTADO: ATUALIZAÇÃO DISPONÍVEL");
+                0
+            } else {
+                println!("RESULTADO: já está na versão mais recente");
+                2
+            }
+        }
+        Err(e) => {
+            eprintln!("RESULTADO: falha — {e}");
+            1
+        }
+    }
+}
+
 fn ok(nome: &str, detalhe: &str) {
     println!("  [OK] {} — {}", nome, detalhe);
 }

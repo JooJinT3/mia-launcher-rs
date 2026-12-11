@@ -1457,6 +1457,7 @@ impl MiaApp {
                 .open(&mut open)
                 .resizable(false)
                 .collapsible(false)
+                .vscroll(true)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .frame(egui::Frame::NONE
                     .fill(self.tema.bg_elevated)
@@ -1558,6 +1559,20 @@ impl MiaApp {
                                 .color(self.tema.text_secondary),
                         );
                         ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Repositório:")
+                                    .size(11.0)
+                                    .color(self.tema.text_secondary),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.repo_github)
+                                    .hint_text("usuario/repo")
+                                    .desired_width(190.0)
+                                    .font(egui::FontId::proportional(11.0)),
+                            );
+                        });
+                        ui.add_space(6.0);
                         if ui
                             .add(self.neon_button(
                                 if self.verificando_update { "Verificando…" } else { "Verificar atualizações" },
@@ -1595,6 +1610,7 @@ impl MiaApp {
                                     self.tema.salvar();
                                     let mut cfg = carregar_ui_config();
                                     cfg.insert("capa_escala".into(), serde_json::json!(self.capa_escala));
+                                    cfg.insert("github_repo".into(), serde_json::json!(self.repo_github.trim()));
                                     salvar_ui_config(&cfg);
                                     aplicar_visuals(ctx, &self.tema);
                                     self.janela_ui = false;

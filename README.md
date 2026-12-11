@@ -1,8 +1,20 @@
 # MIA Launcher
 
+[![Última versão](https://img.shields.io/github/v/release/JooJinT3/mia-launcher-rs?label=vers%C3%A3o&color=D00000)](https://github.com/JooJinT3/mia-launcher-rs/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/JooJinT3/mia-launcher-rs/total?label=downloads&color=FFC400)](https://github.com/JooJinT3/mia-launcher-rs/releases)
+
 Launcher desktop para baixar e organizar o acervo do **Marxists Internet Archive (MIA)** em português.
 
 Feito em Rust com `eframe`/`egui`, funciona como aplicativo portátil no Windows: os livros, capas e configurações ficam em pastas ao lado do executável.
+
+## ⬇ Baixar
+
+### [Baixar a versão mais recente para Windows (.exe)](https://github.com/JooJinT3/mia-launcher-rs/releases/latest/download/mia-launcher-rs.exe)
+
+- Não precisa instalar: baixe, coloque em uma pasta e execute.
+- O link sempre aponta para o `.exe` da release mais recente.
+- Histórico de versões: [Releases](https://github.com/JooJinT3/mia-launcher-rs/releases).
+- Depois de abrir, o próprio app verifica atualizações em **Configurações → Atualizações**.
 
 ## Recursos
 

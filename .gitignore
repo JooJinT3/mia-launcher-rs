@@ -1,0 +1,13 @@
+# Build
+/target
+
+# Dados gerados em tempo de execução (ficam ao lado do exe)
+/MIA-DADOS
+/MIA-DOCS
+
+# Temporários
+*.tmp
+
+# Distribuição: mantém apenas o executável pronto para uso
+/dist/*
+!/dist/mia-launcher-rs.exe

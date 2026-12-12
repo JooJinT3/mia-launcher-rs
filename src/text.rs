@@ -110,6 +110,25 @@ pub fn pontuar_busca(termo: &str, titulo: &str, autor: &str, ano: &str) -> Optio
     Some(pontos)
 }
 
+/// Pontua uma sugestão de autocomplete contra a chave já normalizada:
+/// 4 = igual, 3 = começa com, 2 = alguma palavra começa com, 1 = contém, 0 = não casa.
+pub fn pontuar_sugestao(chave: &str, termo: &str) -> u8 {
+    if termo.is_empty() {
+        return 0;
+    }
+    if chave == termo {
+        4
+    } else if chave.starts_with(termo) {
+        3
+    } else if chave.split(' ').any(|w| w.starts_with(termo)) {
+        2
+    } else if chave.contains(termo) {
+        1
+    } else {
+        0
+    }
+}
+
 pub fn base_dir_de(url_autor: &str) -> String {
     if url_autor.is_empty() {
         return String::new();
@@ -397,6 +416,16 @@ mod testes {
     fn tokens_relevantes_descartam_palavras_vazias() {
         assert_eq!(tokens_relevantes("O Estado e a Revolução"), vec!["estado", "revolucao"]);
         assert_eq!(tokens_relevantes("o"), vec!["o"]);
+    }
+
+    #[test]
+    fn sugestao_prefere_titulo_que_comeca_com_o_termo() {
+        assert_eq!(pontuar_sugestao("capital", "capital"), 4);
+        assert_eq!(pontuar_sugestao("capital monopolista", "capital"), 3);
+        assert_eq!(pontuar_sugestao("o grande capital", "capital"), 2);
+        assert_eq!(pontuar_sugestao("acumulacao de capital", "capital"), 2);
+        assert_eq!(pontuar_sugestao("capitalismo", "capital"), 3);
+        assert_eq!(pontuar_sugestao("mercado", "capital"), 0);
     }
 
     #[test]

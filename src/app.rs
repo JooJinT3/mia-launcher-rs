@@ -40,7 +40,7 @@ pub struct MiaApp {
     anos_autor: Vec<String>,
     filtro_titulo: String,
     busca_global: String,
-    titulos_cache: Option<Vec<String>>,
+    titulos_cache: Option<Vec<(String, String)>>,
     sugestao_aberta: std::collections::HashSet<Sugestao>,
     sugestao_hover: Option<Sugestao>,
     autor_selecionado: Option<String>,
@@ -334,33 +334,54 @@ impl MiaApp {
     }
     
     fn autocomplete(&mut self, _ui: &egui::Ui, resp: &egui::Response, tipo: Sugestao) {
-        let (texto, _id, fonte): (String, &str, Vec<String>) = match tipo {
+        // Chave = título/nome sem acento, artigos e pontuação (para comparar de forma tolerante).
+        let chave_de = |s: &str| {
+            let t = tokens_relevantes(s).join(" ");
+            if t.is_empty() { norm(s) } else { t }
+        };
+        let (texto, fonte): (String, Vec<(String, String)>) = match tipo {
             Sugestao::Autor => (
                 self.filtro_autor.clone(),
-                "sugestao_autor",
-                self.autores.keys().cloned().collect(),
+                self.autores
+                    .keys()
+                    .map(|n| (chave_de(n), n.clone()))
+                    .collect(),
             ),
             Sugestao::Titulo => {
                 if self.titulos_cache.is_none() {
                     let mut titulos: Vec<String> = db::consultar(
                         "SELECT id, autor, titulo, ano, url, capa_url FROM obras ORDER BY titulo",
                         &[],
-                    ).unwrap_or_default().into_iter().map(|o| o.titulo).collect();
+                    )
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|o| o.titulo)
+                    .collect();
                     titulos.sort();
                     titulos.dedup();
-                    self.titulos_cache = Some(titulos);
+                    let cache: Vec<(String, String)> = titulos
+                        .into_iter()
+                        .map(|t| (chave_de(&t), t))
+                        .collect();
+                    self.titulos_cache = Some(cache);
                 }
                 (
                     self.filtro_titulo.clone(),
-                    "sugestao_titulo",
                     self.titulos_cache.clone().unwrap_or_default(),
                 )
             }
         };
-        let q = texto.trim().to_lowercase();
+        let q = tokens_relevantes(&texto).join(" ");
+        if texto.trim().chars().count() < 2 || q.is_empty() {
+            self.sugestao_aberta.remove(&tipo);
+            if self.sugestao_hover == Some(tipo) {
+                self.sugestao_hover = None;
+            }
+            return;
+        }
         let manter = resp.has_focus()
             || (self.sugestao_aberta.contains(&tipo) && self.sugestao_hover == Some(tipo));
-        if q.len() < 2 || !manter {
+        if !manter {
             self.sugestao_aberta.remove(&tipo);
             if self.sugestao_hover == Some(tipo) {
                 self.sugestao_hover = None;
@@ -368,12 +389,29 @@ impl MiaApp {
             return;
         }
         self.sugestao_aberta.insert(tipo);
-        let matches: Vec<String> = fonte.into_iter()
-            .filter(|s| s.to_lowercase().contains(&q))
-            .take(8)
+
+        // Ordena: igual > começa com > alguma palavra começa com > contém.
+        // Assim "O Capital" vem antes de "Capitalismo" na busca "capital".
+        let mut achados: Vec<(u8, usize, String)> = fonte
+            .into_iter()
+            .filter_map(|(chave, original)| {
+                let pontos = pontuar_sugestao(&chave, &q);
+                if pontos == 0 {
+                    return None;
+                }
+                Some((pontos, chave.chars().count(), original))
+            })
             .collect();
-        if matches.is_empty() { return; }
-        
+        achados.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let achados: Vec<String> = achados.into_iter().take(60).map(|(_, _, s)| s).collect();
+        if achados.is_empty() {
+            return;
+        }
+
         let id = egui::Id::unique(tipo as u8);
         let resp_rect = resp.rect;
         let _popup = egui::Area::new(id)
@@ -393,32 +431,38 @@ impl MiaApp {
                         spread: 0,
                     })
                     .show(ui, |ui| {
-                        for nome in matches {
-                            let resp_item = ui.selectable_label(false, 
-                                egui::RichText::new(&nome).size(13.0).color(self.tema.text_primary)
-                            );
-                            if resp_item.hovered() {
-                                self.sugestao_hover = Some(tipo);
-                            }
-                            if resp_item.clicked() {
-                                match tipo {
-                                    Sugestao::Autor => {
-                                        self.filtro_autor = nome;
-                                        self.filtrar_autor();
+                        egui::ScrollArea::vertical()
+                            .max_height(300.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for nome in achados {
+                                    let resp_item = ui.selectable_label(
+                                        false,
+                                        egui::RichText::new(&nome).size(13.0).color(self.tema.text_primary),
+                                    );
+                                    if resp_item.hovered() {
+                                        self.sugestao_hover = Some(tipo);
                                     }
-                                    Sugestao::Titulo => {
-                                        self.filtro_titulo = nome;
-                                        self.pedir_obras_catalogo();
+                                    if resp_item.clicked() {
+                                        match tipo {
+                                            Sugestao::Autor => {
+                                                self.filtro_autor = nome;
+                                                self.filtrar_autor();
+                                            }
+                                            Sugestao::Titulo => {
+                                                self.filtro_titulo = nome;
+                                                self.pedir_obras_catalogo();
+                                            }
+                                        }
+                                        self.sugestao_aberta.remove(&tipo);
+                                        if self.sugestao_hover == Some(tipo) {
+                                            self.sugestao_hover = None;
+                                        }
+                                        resp.surrender_focus();
+                                        ui.close();
                                     }
                                 }
-                                self.sugestao_aberta.remove(&tipo);
-                                if self.sugestao_hover == Some(tipo) {
-                                    self.sugestao_hover = None;
-                                }
-                                resp.surrender_focus();
-                                ui.close();
-                            }
-                        }
+                            });
                     });
             });
         if !_popup.response.contains_pointer() && !resp.has_focus() {

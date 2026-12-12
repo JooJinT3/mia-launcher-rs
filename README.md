@@ -73,7 +73,11 @@ Pela linha de comando, o índice rápido pode ser gerado sem abrir a interface:
 
 ```powershell
 mia-launcher-rs.exe --index
+mia-launcher-rs.exe --busca "estado e revolucao"
 ```
+
+O `--busca` usa o mesmo ranqueamento da interface e serve para conferir se um
+título está no acervo.
 
 ## Compilar
 

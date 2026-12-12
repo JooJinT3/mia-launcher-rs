@@ -40,6 +40,10 @@ fn main() -> eframe::Result<()> {
     if args.iter().any(|a| a == "--index") {
         std::process::exit(indexar_cli());
     }
+    if let Some(i) = args.iter().position(|a| a == "--busca") {
+        let termo = args.get(i + 1).map(|s| s.as_str()).unwrap_or("");
+        std::process::exit(buscar_cli(termo));
+    }
     // modo gráfico: desanexa o console que o Windows abre junto com o exe
     unsafe {
         windows_sys::Win32::System::Console::FreeConsole();
@@ -184,6 +188,39 @@ fn check_update(repo: &str) -> i32 {
             eprintln!("RESULTADO: falha — {e}");
             1
         }
+    }
+}
+
+/// Busca no banco usando o mesmo ranking da interface, para validação rápida.
+fn buscar_cli(termo: &str) -> i32 {
+    if termo.trim().is_empty() {
+        eprintln!("Uso: mia-launcher-rs.exe --busca \"termo\"");
+        return 1;
+    }
+    if let Err(e) = db::inicializar_banco() {
+        eprintln!("Banco falhou: {e}");
+        return 1;
+    }
+    let rows = db::consultar(
+        "SELECT id, autor, titulo, ano, url, capa_url FROM obras",
+        &[],
+    )
+    .unwrap_or_default();
+    let mut ranked: Vec<(i32, text::Obra)> = rows
+        .into_iter()
+        .filter_map(|o| text::pontuar_busca(termo, &o.titulo, &o.autor, &o.ano).map(|p| (p, o)))
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    println!("Busca por: {termo}");
+    println!("Resultados: {}", ranked.len());
+    for (p, o) in ranked.iter().take(20) {
+        println!("  [{p:>4}] {} — {} ({})", o.autor, o.titulo, o.ano);
+    }
+    if ranked.is_empty() {
+        eprintln!("Nenhum resultado.");
+        2
+    } else {
+        0
     }
 }
 

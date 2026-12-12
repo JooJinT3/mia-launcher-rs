@@ -93,13 +93,14 @@ pub fn pontuar_busca(termo: &str, titulo: &str, autor: &str, ano: &str) -> Optio
     if acertos == 0 {
         return None;
     }
-    let nt = norm(titulo);
-    let nq = norm(termo);
-    if nt == nq {
+    // Compara sem artigos/preposições: "O Estado e a Revolução" == "estado e revolucao".
+    let chave_titulo = tokens_relevantes(titulo).join(" ");
+    let chave_busca = consulta.join(" ");
+    if chave_titulo == chave_busca {
         pontos += 120;
-    } else if nt.starts_with(&nq) {
+    } else if chave_titulo.starts_with(&chave_busca) {
         pontos += 50;
-    } else if nt.contains(&nq) {
+    } else if chave_titulo.contains(&chave_busca) {
         pontos += 20;
     }
     if acertos == consulta.len() {
@@ -396,6 +397,16 @@ mod testes {
     fn tokens_relevantes_descartam_palavras_vazias() {
         assert_eq!(tokens_relevantes("O Estado e a Revolução"), vec!["estado", "revolucao"]);
         assert_eq!(tokens_relevantes("o"), vec!["o"]);
+    }
+
+    #[test]
+    fn titulo_classico_com_artigo_conta_como_exato() {
+        let capital = pontuar_busca("capital", "O Capital", "Karl Marx", "1867").unwrap();
+        let capitalismo = pontuar_busca("capital", "Capitalismo e Socialismo", "Maurice Brinton", "1968").unwrap();
+        assert!(capital > capitalismo, "obra exata deve vir antes: {capital} vs {capitalismo}");
+        let estado = pontuar_busca("o estado e a revolucao", "O Estado e a Revolução", "Vladimir Lenin", "1917").unwrap();
+        let parcial = pontuar_busca("o estado e a revolucao", "Estado", "Dicionário político", "").unwrap();
+        assert!(estado > parcial);
     }
 
     #[test]

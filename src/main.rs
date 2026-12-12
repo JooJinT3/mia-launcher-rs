@@ -1,0 +1,397 @@
+mod app;
+mod config;
+mod converter;
+mod covers;
+mod credentials;
+mod db;
+mod http;
+mod kindle;
+mod model;
+mod paths;
+mod site;
+mod som;
+mod text;
+mod theme;
+mod updater;
+mod works;
+
+use app::MiaApp;
+use std::fs;
+use std::sync::atomic::AtomicBool;
+
+fn main() -> eframe::Result<()> {
+    // PDFs malformados fazem lopdf/pdf-extract dar panic interno;
+    // esses panics já são capturados com catch_unwind — aqui só
+    // evitamos que o hook padrão polua o console a cada ocorrência.
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info.location().map(|l| l.file().to_string()).unwrap_or_default();
+        if !(loc.contains("adobe-cmap-parser") || loc.contains("lopdf")) {
+            eprintln!("thread '{}' panicked: {info}", std::thread::current().name().unwrap_or("?"));
+        }
+    }));
+    if std::env::args().any(|a| a == "--selftest") {
+        std::process::exit(selftest());
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--check-update") {
+        let repo = args.get(i + 1).map(|s| s.as_str()).unwrap_or(updater::REPO_PADRAO);
+        std::process::exit(check_update(repo));
+    }
+    if args.iter().any(|a| a == "--index") {
+        std::process::exit(indexar_cli());
+    }
+    // modo gráfico: desanexa o console que o Windows abre junto com o exe
+    unsafe {
+        windows_sys::Win32::System::Console::FreeConsole();
+    }
+    db::inicializar_banco().ok();
+
+    // Aplica uma atualização baixada (.new) ANTES de qualquer limpeza.
+    // No Windows o executável em uso não pode ser sobrescrito, mas pode ser
+    // renomeado: exe -> .old e depois .new -> exe (com rollback em caso de falha).
+    let mut exe_atualizado: Option<std::path::PathBuf> = None;
+    if let Ok(exe) = std::env::current_exe() {
+        if aplicar_atualizacao(&exe) {
+            exe_atualizado = Some(exe);
+        }
+    }
+
+    if let Some(exe) = exe_atualizado {
+        // Marca no config que a atualização foi aplicada (e qual tag foi aplicada),
+        // para o app não anunciar de novo a mesma versão após reiniciar.
+        let mut cfg = config::carregar_ui_config();
+        let pendente = config::get_str(&cfg, "update_pendente");
+        cfg.insert("update_aplicado".into(), serde_json::json!(true));
+        if !pendente.is_empty() {
+            cfg.insert("update_aplicado_tag".into(), serde_json::json!(pendente));
+            cfg.remove("update_pendente");
+        }
+        config::salvar_ui_config(&cfg);
+
+        // A imagem já carregada em memória ainda é a antiga; sobe o executável
+        // novo e encerra este processo. Na próxima abertura o app já é a versão nova.
+        // Stdio nulo: depois de FreeConsole os handles padrão são inválidos e
+        // CreateProcess falharia com ERROR_INVALID_HANDLE.
+        let spawn = std::process::Command::new(&exe)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if spawn.is_ok() {
+            std::process::exit(0);
+        }
+    }
+
+    updater::limpar_restos();
+    // Higiene em segundo plano: remove PDFs corrompidos/páginas de erro baixadas antes.
+    std::thread::spawn(works::limpar_pdfs_invalidos);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([1000.0, 650.0])
+            .with_title("MIA LAUNCHER // BIBLIOTECA REVOLUCIONÁRIA"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "MIA Launcher",
+        options,
+        Box::new(|cc| Ok(Box::new(MiaApp::new(cc)))),
+    )
+}
+
+// ---------------------------------------------------------------- atualização
+/// Troca o executável `exe` pelo arquivo `"{exe}.new"` baixado do GitHub.
+///
+/// No Windows, um executável em execução não pode ser substituído diretamente
+/// (MoveFileEx falha), mas pode ser renomeado. Sequência:
+/// 1. valida que o `.new` parece um executável (cabeçalho MZ);
+/// 2. renomeia o exe atual para `.old`;
+/// 3. move o `.new` para o nome original;
+/// 4. se o passo 3 falhar, devolve o `.old` ao lugar (rollback).
+fn aplicar_atualizacao(exe: &std::path::Path) -> bool {
+    let Some(dir) = exe.parent() else { return false };
+    let nome = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| updater::ARQUIVO_EXE.to_string());
+    let novo = dir.join(format!("{nome}.new"));
+    if !novo.exists() {
+        return false;
+    }
+    if !parece_exe(&novo) {
+        // Download corrompido/incompleto: descarta para não tentar de novo em loop.
+        let _ = fs::remove_file(&novo);
+        return false;
+    }
+    let antigo = dir.join(format!("{nome}.old"));
+    let _ = fs::remove_file(&antigo);
+
+    // Renomear o exe em uso pode falhar se um antivírus/varredura estiver segurando
+    // o arquivo; tenta algumas vezes antes de desistir (nova tentativa no próximo start).
+    for _ in 0..10 {
+        if fs::rename(exe, &antigo).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if exe.exists() {
+        return false;
+    }
+    for _ in 0..10 {
+        if fs::rename(&novo, exe).is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // Rollback: devolve o executável antigo ao nome original.
+    let _ = fs::rename(&antigo, exe);
+    false
+}
+
+/// `true` se o arquivo parece um executável PE do Windows (cabeçalho "MZ").
+fn parece_exe(caminho: &std::path::Path) -> bool {
+    use std::io::Read;
+    if fs::metadata(caminho).map(|m| m.len() < 1024).unwrap_or(true) {
+        return false;
+    }
+    fs::File::open(caminho)
+        .and_then(|mut f| {
+            let mut cabecalho = [0u8; 2];
+            f.read_exact(&mut cabecalho).map(|_| cabecalho == *b"MZ")
+        })
+        .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------- selftest
+fn check_update(repo: &str) -> i32 {
+    println!("== MIA Launcher — verificação de atualização ==");
+    println!("Repositório: {repo}");
+    println!("Versão atual: {}", updater::versao_atual());
+    match updater::buscar(repo) {
+        Ok(r) => {
+            println!("Última release: {}", r.tag);
+            println!("Página: {}", r.url);
+            if updater::mais_nova(&r.tag, updater::versao_atual()) {
+                println!("RESULTADO: ATUALIZAÇÃO DISPONÍVEL");
+                0
+            } else {
+                println!("RESULTADO: já está na versão mais recente");
+                2
+            }
+        }
+        Err(e) => {
+            eprintln!("RESULTADO: falha — {e}");
+            1
+        }
+    }
+}
+
+/// Pré-indexa os títulos do acervo no terminal (sem abrir a interface).
+/// Útil para validar a indexação e preparar uma instalação offline.
+fn indexar_cli() -> i32 {
+    if let Err(e) = db::inicializar_banco() {
+        eprintln!("Banco falhou: {e}");
+        return 1;
+    }
+    println!("== MIA Launcher — índice rápido de títulos ==");
+    let autores = site::obter_autores_mia(false);
+    if autores.is_empty() {
+        eprintln!("Nenhum autor encontrado (sem conexão?).");
+        return 1;
+    }
+    println!("Autores conhecidos: {}", autores.len());
+    let parar = AtomicBool::new(false);
+    let (obras, feitos, total, falhas) = site::indexar_acervo(&autores, &parar, &|f, t, nome| {
+        if f % 10 == 0 || f == t {
+            println!("  [{f}/{t}] {nome}");
+        }
+    });
+    println!("\nObras novas: {obras}");
+    println!("Fontes percorridas: {feitos}/{total}");
+    println!("Falhas: {}", falhas.len());
+    for f in &falhas {
+        eprintln!("  - {f}");
+    }
+    if falhas.is_empty() { 0 } else { 2 }
+}
+
+fn ok(nome: &str, detalhe: &str) {
+    println!("  [OK] {} — {}", nome, detalhe);
+}
+fn falha(nome: &str, detalhe: &str) {
+    println!("  [FALHA] {} — {}", nome, detalhe);
+}
+
+fn selftest() -> i32 {
+    let mut falhas = 0;
+    println!("== MIA Launcher RS — selftest ==\n");
+    if let Err(e) = db::inicializar_banco() {
+        println!("Banco falhou: {e}");
+        return 1;
+    }
+    ok("banco", &format!("{}", paths::db_path().display()));
+
+    // T1: índice de autores
+    println!("\n[T1] Scraping do índice de autores...");
+    let autores = site::ler_autores_do_site();
+    if autores.is_empty() {
+        falha("autores", "índice vazio");
+        falhas += 1;
+    } else {
+        ok("autores", &format!("{} autores encontrados", autores.len()));
+        for (n, u) in autores.iter().take(3) {
+            println!("       ex: {} -> {}", n, u);
+        }
+    }
+
+    // T2: obras de um autor (BFS limitado a 30 páginas)
+    println!("\n[T2] Varredura de obras de um autor...");
+    let ja_sync = db::autores_sincronizados();
+    let alvo = autores
+        .iter()
+        .find(|(n, _)| n.to_lowercase().contains("lenin") && !ja_sync.contains(n.as_str()))
+        .or_else(|| autores.iter().find(|(n, _)| !ja_sync.contains(n.as_str())))
+        .or_else(|| autores.iter().next());
+    if let Some((nome, url)) = alvo {
+        let parar = AtomicBool::new(false);
+        match site::carregar_obras_autor(nome, url, &parar, &|_| {}, 5) {
+            Ok(n) => ok("obras do autor", &format!("{} obras de '{}'", n, nome)),
+            Err(e) => {
+                falha("obras do autor", &e.mensagem);
+                falhas += 1;
+            }
+        }
+    }
+
+    // T3: download + geração de formatos a partir do banco
+    println!("\n[T3] Download e conversão de obras...");
+    let dict = autores.clone();
+    let obras = db::obras_do_autor("Vladimir Lenin", &dict, None, None);
+    let obra_pdf = obras.iter().find(|o| o.url.to_lowercase().ends_with(".pdf"));
+    let obra_html = obras.iter().find(|o| !o.url.to_lowercase().ends_with(".pdf"));
+
+    let mut testar = |rotulo: &str, autor: &str, titulo: &str, ano: &str, url: &str, formatos: &[&str]| {
+        for fmt in formatos {
+            print!("       {} -> {}: ", rotulo, fmt);
+            match works::baixar_obra(autor, titulo, ano, url, fmt, None) {
+                Ok(p) => {
+                    let tam = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    let valido = converter::arquivo_valido(&p);
+                    if valido {
+                        ok(fmt, &format!("{} ({} KB)", p.display(), tam / 1024));
+                    } else {
+                        falha(fmt, &format!("arquivo inválido: {}", p.display()));
+                        falhas += 1;
+                    }
+                }
+                Err(e) => {
+                    falha(fmt, &e.to_string());
+                    falhas += 1;
+                }
+            }
+        }
+    };
+
+    if let Some(o) = obra_pdf {
+        testar("PDF", &o.autor, &o.titulo, &o.ano, &o.url, &["PDF", "EPUB", "DOCX"]);
+    } else {
+        println!("       (nenhuma obra .pdf de Lenin no banco)");
+    }
+    if let Some(o) = obra_html {
+        testar("HTML", &o.autor, &o.titulo, &o.ano, &o.url, &["EPUB", "PDF"]);
+    } else {
+        // qualquer obra HTML do banco (ex.: sincronizadas via T2)
+        let htmls = db::consultar(
+            "SELECT id, autor, titulo, ano, url, capa_url FROM obras WHERE url NOT LIKE '%.pdf' LIMIT 1",
+            &[],
+        )
+        .unwrap_or_default();
+        if let Some(o) = htmls.first() {
+            testar("HTML", &o.autor, &o.titulo, &o.ano, &o.url, &["EPUB", "PDF"]);
+        } else {
+            println!("       (nenhuma obra HTML no banco)");
+        }
+    }
+
+    // T4: capa construtivista
+    println!("\n[T4] Geração de capa...");
+    let capa = std::env::temp_dir().join("mia_selftest_capa.png");
+    match covers::gerar_capa_construtivista("Karl Marx", "O Capital", "1867", &capa) {
+        Ok(p) => ok("capa", &format!("{} ({} KB)", p.display(), std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) / 1024)),
+        Err(e) => {
+            falha("capa", &e);
+            falhas += 1;
+        }
+    }
+
+    println!("\n== Resultado: {} falha(s) ==", falhas);
+    falhas
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn fake_exe(tamanho: usize, marcador: &[u8]) -> Vec<u8> {
+        let mut dados = vec![0u8; tamanho];
+        dados[..2].copy_from_slice(b"MZ");
+        dados[2..2 + marcador.len()].copy_from_slice(marcador);
+        dados
+    }
+
+    fn pasta_teste(nome: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mia_upd_{nome}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn aplica_atualizacao_trocando_executavel() {
+        let dir = pasta_teste("ok");
+        let exe = dir.join("app.exe");
+        let novo = dir.join("app.exe.new");
+        fs::write(&exe, fake_exe(2048, b"versao-antiga")).unwrap();
+        fs::write(&novo, fake_exe(2048, b"versao-nova")).unwrap();
+
+        assert!(aplicar_atualizacao(&exe));
+        assert!(exe.exists());
+        assert!(!novo.exists());
+        let bytes = fs::read(&exe).unwrap();
+        assert_eq!(&bytes[2..13], b"versao-nova");
+        assert!(dir.join("app.exe.old").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn descarta_arquivo_invalido_e_mantem_exe() {
+        let dir = pasta_teste("invalido");
+        let exe = dir.join("app.exe");
+        let novo = dir.join("app.exe.new");
+        fs::write(&exe, fake_exe(2048, b"versao-antiga")).unwrap();
+        fs::write(&novo, b"isto nao e um executavel").unwrap();
+
+        assert!(!aplicar_atualizacao(&exe));
+        assert!(exe.exists());
+        assert!(!novo.exists(), "arquivo inválido deve ser removido");
+        let bytes = fs::read(&exe).unwrap();
+        assert_eq!(&bytes[2..15], b"versao-antiga");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sem_arquivo_new_nao_faz_nada() {
+        let dir = pasta_teste("semnew");
+        let exe = dir.join("app.exe");
+        fs::write(&exe, fake_exe(2048, b"versao-atual")).unwrap();
+
+        assert!(!aplicar_atualizacao(&exe));
+        assert!(exe.exists());
+        assert!(!dir.join("app.exe.old").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

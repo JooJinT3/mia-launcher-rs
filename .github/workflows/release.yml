@@ -1,0 +1,29 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Compilar e publicar
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - name: Preparar executável
+        shell: pwsh
+        run: Copy-Item "target/release/mia-launcher-rs.exe" "mia-launcher-rs.exe"
+      - name: Publicar no GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          files: mia-launcher-rs.exe
+          generate_release_notes: true
+          fail_on_unmatched_files: true

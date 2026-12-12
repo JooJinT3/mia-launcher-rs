@@ -1,0 +1,10 @@
+# Build
+/target
+/dist
+
+# Dados gerados em tempo de execução
+/MIA-DADOS
+/MIA-DOCS
+
+# Temporários
+*.tmp

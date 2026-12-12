@@ -1199,8 +1199,10 @@ impl MiaApp {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
             // ---- CAPA ----
+            // Inset de 4px para que a capa fique dentro das bordas do card
+            // (o frame tem stroke ~1px e não deve ser sobreposto pela imagem).
             let (capa_rect, capa_resp) = ui.allocate_exact_size(
-                egui::vec2(card_w, capa_h),
+                egui::vec2((card_w - 8.0).max(1.0), capa_h),
                 egui::Sense::click(),
             );
 
@@ -2356,9 +2358,11 @@ impl eframe::App for MiaApp {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
                         let gap = 18.0;
-                        let margin = 60.0;
+                        // +25px de offset da borda da barra lateral (era 60, agora 85)
+                        let margin = 85.0;
                         let avail = (ui.available_width() - margin).max(200.0);
-                        let target = 280.0;
+                        // alvo menor para reduzir o tamanho dos cards
+                        let target = 240.0;
                         let cols = (avail / (target + gap)).floor().max(1.0) as usize;
                         let card_w = (avail - (cols - 1) as f32 * gap) / cols as f32;
                         

@@ -110,23 +110,34 @@ pub fn pontuar_busca(termo: &str, titulo: &str, autor: &str, ano: &str) -> Optio
     Some(pontos)
 }
 
-/// Pontua uma sugestão de autocomplete contra a chave já normalizada:
-/// 4 = igual, 3 = começa com, 2 = alguma palavra começa com, 1 = contém, 0 = não casa.
+/// Pontua uma sugestão de autocomplete contra a chave já normalizada.
+/// Todos os termos da consulta precisam aparecer (em qualquer ordem):
+/// 4 = frase igual, 3 = começa com, 2 = alguma palavra começa com, 1 = contém.
 pub fn pontuar_sugestao(chave: &str, termo: &str) -> u8 {
     if termo.is_empty() {
         return 0;
     }
     if chave == termo {
-        4
-    } else if chave.starts_with(termo) {
-        3
-    } else if chave.split(' ').any(|w| w.starts_with(termo)) {
-        2
-    } else if chave.contains(termo) {
-        1
-    } else {
-        0
+        return 4;
     }
+    let tokens: Vec<&str> = termo.split_whitespace().filter(|t| !t.is_empty()).collect();
+    if tokens.is_empty() {
+        return 0;
+    }
+    let mut soma = 0u32;
+    for t in &tokens {
+        let p = if chave.starts_with(t) {
+            3
+        } else if chave.split(' ').any(|w| w.starts_with(t)) {
+            2
+        } else if chave.contains(t) {
+            1
+        } else {
+            return 0;
+        };
+        soma += p;
+    }
+    (soma / tokens.len() as u32) as u8
 }
 
 pub fn base_dir_de(url_autor: &str) -> String {
@@ -426,6 +437,9 @@ mod testes {
         assert_eq!(pontuar_sugestao("acumulacao de capital", "capital"), 2);
         assert_eq!(pontuar_sugestao("capitalismo", "capital"), 3);
         assert_eq!(pontuar_sugestao("mercado", "capital"), 0);
+        // todos os termos, em qualquer ordem ("Karl Marx" acha "marx karl")
+        assert!(pontuar_sugestao("marx karl", "karl marx") > 0);
+        assert_eq!(pontuar_sugestao("capital monopolista", "capital financeiro"), 0);
     }
 
     #[test]

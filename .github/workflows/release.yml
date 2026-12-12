@@ -20,10 +20,13 @@ jobs:
         run: cargo build --release --locked
       - name: Preparar executável
         shell: pwsh
-        run: Copy-Item "target/release/mia-launcher-rs.exe" "mia-launcher-rs.exe"
+        run: |
+          $ver = "$env:GITHUB_REF_NAME".TrimStart('v')
+          Copy-Item "target/release/mia-launcher-rs.exe" "mia-launcher-rs-$ver.exe"
       - name: Publicar no GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          files: mia-launcher-rs.exe
+          files: mia-launcher-rs-*.exe
+          name: "MIA Launcher ${{ github.ref_name }}"
           generate_release_notes: true
           fail_on_unmatched_files: true

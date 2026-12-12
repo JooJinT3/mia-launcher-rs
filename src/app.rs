@@ -2358,11 +2358,12 @@ impl eframe::App for MiaApp {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
                         let gap = 18.0;
-                        // +25px de offset da borda da barra lateral (era 60, agora 85)
-                        let margin = 85.0;
-                        let avail = (ui.available_width() - margin).max(200.0);
-                        // alvo menor para reduzir o tamanho dos cards
-                        let target = 240.0;
+                        // ~20px de offset da borda da barra lateral (era 60, agora 80)
+                        let margin = 80.0;
+                        // manter pelo menos 40px da borda direita/tarefa
+                        let avail = (ui.available_width() - margin - 40.0).max(200.0);
+                        // alvo menor para reduzir o tamanho dos cards (~5 por linha)
+                        let target = 180.0;
                         let cols = (avail / (target + gap)).floor().max(1.0) as usize;
                         let card_w = (avail - (cols - 1) as f32 * gap) / cols as f32;
                         

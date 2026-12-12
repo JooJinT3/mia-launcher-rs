@@ -44,6 +44,10 @@ fn main() -> eframe::Result<()> {
         let termo = args.get(i + 1).map(|s| s.as_str()).unwrap_or("");
         std::process::exit(buscar_cli(termo));
     }
+    if let Some(i) = args.iter().position(|a| a == "--sugestoes") {
+        let termo = args.get(i + 1).map(|s| s.as_str()).unwrap_or("");
+        std::process::exit(sugestoes_cli(termo));
+    }
     // modo gráfico: desanexa o console que o Windows abre junto com o exe
     unsafe {
         windows_sys::Win32::System::Console::FreeConsole();
@@ -189,6 +193,55 @@ fn check_update(repo: &str) -> i32 {
             1
         }
     }
+}
+
+/// Mostra as sugestões de título como o dropdown da interface, para validação.
+fn sugestoes_cli(termo: &str) -> i32 {
+    if termo.trim().is_empty() {
+        eprintln!("Uso: mia-launcher-rs.exe --sugestoes \"termo\"");
+        return 1;
+    }
+    if let Err(e) = db::inicializar_banco() {
+        eprintln!("Banco falhou: {e}");
+        return 1;
+    }
+    let chave_de = |s: &str| {
+        let t = text::tokens_relevantes(s).join(" ");
+        if t.is_empty() { text::norm(s) } else { t }
+    };
+    let q = chave_de(termo);
+    let mut titulos: Vec<String> = db::consultar(
+        "SELECT id, autor, titulo, ano, url, capa_url FROM obras ORDER BY titulo",
+        &[],
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|o| o.titulo)
+    .collect();
+    titulos.sort();
+    titulos.dedup();
+    let mut achados: Vec<(u8, usize, String)> = titulos
+        .into_iter()
+        .filter_map(|t| {
+            let p = text::pontuar_sugestao(&chave_de(&t), &q);
+            if p == 0 {
+                None
+            } else {
+                Some((p, chave_de(&t).chars().count(), t))
+            }
+        })
+        .collect();
+    achados.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    println!("Sugestões para: {termo}");
+    println!("Resultados: {}", achados.len());
+    for (p, _, t) in achados.iter().take(20) {
+        println!("  [{p}] {t}");
+    }
+    0
 }
 
 /// Busca no banco usando o mesmo ranking da interface, para validação rápida.

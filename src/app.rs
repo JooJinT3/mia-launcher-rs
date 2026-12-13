@@ -333,6 +333,32 @@ impl MiaApp {
         salvar_config(&cfg);
     }
     
+    /// Garante Ctrl+A / Cmd+A nas barras de busca.
+    ///
+    /// O `TextEdit` do egui já trata o atalho, mas alguns teclados/ambientes
+    /// não enviam `modifiers.command`. Aqui também aceitamos `ctrl` e aplicamos
+    /// a seleção diretamente no estado do campo.
+    fn selecionar_tudo_com_ctrl_a(&self, ui: &egui::Ui, resp: &egui::Response, texto: &str) {
+        if !resp.has_focus() {
+            return;
+        }
+        let atalho = ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && !i.modifiers.alt
+                && i.key_pressed(egui::Key::A)
+        });
+        if !atalho {
+            return;
+        }
+        let mut estado =
+            egui::TextEdit::load_state(ui.ctx(), resp.id).unwrap_or_default();
+        estado
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::select_all_str(texto)));
+        estado.store(ui.ctx(), resp.id);
+        ui.ctx().request_repaint();
+    }
+
     fn autocomplete(&mut self, _ui: &egui::Ui, resp: &egui::Response, tipo: Sugestao) {
         // Chave = título/nome sem acento, artigos e pontuação (para comparar de forma tolerante).
         let chave_de = |s: &str| {
@@ -1004,8 +1030,9 @@ fn aplicar_visuals(ctx: &egui::Context, tema: &Tema) {
     v.widgets.active.corner_radius = egui::CornerRadius::same(10);
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0, tema.neon_cyan);
     
-    v.selection.bg_fill = tema.neon_cyan.gamma_multiply(0.15);
-    v.selection.stroke.color = tema.neon_cyan;
+    // Seleção bem visível (o destaque padrão era quase invisível no tema escuro).
+    v.selection.bg_fill = tema.neon_cyan.gamma_multiply(0.38);
+    v.selection.stroke.color = egui::Color32::WHITE;
     v.selection.stroke.width = 1.0;
     
     v.window_shadow = egui::epaint::Shadow {
@@ -2061,13 +2088,14 @@ impl eframe::App for MiaApp {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("🔍").size(18.0).color(self.tema.text_muted));
                                 
-                                ui.add(
+                                let resp_busca = ui.add(
                                     egui::TextEdit::singleline(&mut self.busca_global)
                                         .hint_text("Buscar autor, título, ano…")
                                         .font(egui::FontId::proportional(15.0))
                                         .desired_width(f32::INFINITY)
                                         
                                 );
+                                self.selecionar_tudo_com_ctrl_a(ui, &resp_busca, &self.busca_global);
                                 
                                 if !self.busca_global.is_empty() {
                                     if ui.add(
@@ -2278,6 +2306,7 @@ impl eframe::App for MiaApp {
                                         .font(egui::FontId::proportional(14.0))
                                         
                                 );
+                                self.selecionar_tudo_com_ctrl_a(ui, &resp_autor, &self.filtro_autor);
                                 if ui.add(self.neon_button("Filtrar", false, true)).clicked() {
                                     self.filtrar_autor();
                                 }
@@ -2317,6 +2346,7 @@ impl eframe::App for MiaApp {
                                         .font(egui::FontId::proportional(14.0))
                                         
                                 );
+                                self.selecionar_tudo_com_ctrl_a(ui, &resp_titulo, &self.filtro_titulo);
                                 if ui.add(self.neon_button("Buscar", true, true)).clicked() {
                                     self.pedir_obras_catalogo();
                                 }

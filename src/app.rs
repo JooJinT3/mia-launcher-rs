@@ -1130,7 +1130,9 @@ impl MiaApp {
         let mut frame = egui::Frame::NONE
             .fill(self.tema.bg_elevated)
             .corner_radius(egui::CornerRadius::same(14))
-            .inner_margin(egui::Margin::same(0))
+            // Padding interno real: a capa fica dentro da moldura (não cobre
+            // os cantos arredondados nem vaza para fora do contorno).
+            .inner_margin(egui::Margin::same(6))
             .shadow(egui::epaint::Shadow {
                 color: self.tema.neon_cyan.gamma_multiply(if hover { 0.12 } else { 0.05 }),
                 offset: [0, if hover { 8 } else { 4 }],
@@ -1174,9 +1176,13 @@ impl MiaApp {
         let fmt_atual = obra.fmt.clone().unwrap_or_else(|| self.formato.clone());
 
         let tem_kindle = self.arquivo_para_kindle(&obra).is_some();
-        let capa_h = card_w * (covers::CAPA_H as f32 / covers::CAPA_W as f32);
+        // Padding interno do card (o mesmo do `neon_card_frame`). A capa é
+        // dimensionada dentro dessa área, então nunca cobre a moldura.
+        let pad = 6.0;
+        let inner_w = (card_w - pad * 2.0).max(1.0);
+        let capa_h = inner_w * (covers::CAPA_H as f32 / covers::CAPA_W as f32);
         let bar_h = if tem_kindle { 44.0 } else { 0.0 };
-        let card_h = capa_h + bar_h;
+        let card_h = capa_h + bar_h + pad * 2.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
         let hover = resp.hovered();
         let frame = self.neon_card_frame(hover, false);
@@ -1194,15 +1200,15 @@ impl MiaApp {
         let mut acao: Option<AcaoCard> = None;
 
         frame.show(&mut card_ui, |ui| {
-            ui.set_min_size(egui::vec2(card_w, card_h));
-            ui.set_max_size(egui::vec2(card_w, card_h));
+            ui.set_min_size(egui::vec2(inner_w, capa_h + bar_h));
+            ui.set_max_size(egui::vec2(inner_w, capa_h + bar_h));
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
             // ---- CAPA ----
-            // Inset de 4px para que a capa fique dentro das bordas do card
-            // (o frame tem stroke ~1px e não deve ser sobreposto pela imagem).
+            // A capa ocupa exatamente a área interna do card (já com o padding
+            // do frame), ficando totalmente dentro do contorno arredondado.
             let (capa_rect, capa_resp) = ui.allocate_exact_size(
-                egui::vec2((card_w - 8.0).max(1.0), capa_h),
+                egui::vec2(inner_w, capa_h),
                 egui::Sense::click(),
             );
 
@@ -1293,7 +1299,7 @@ impl MiaApp {
             // ---- BARRA INFERIOR (somente baixados): enviar para o Kindle ----
             if tem_kindle {
                 let (bar_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(card_w, bar_h),
+                    egui::vec2(inner_w, bar_h),
                     egui::Sense::hover(),
                 );
                 ui.painter().rect_filled(bar_rect, 0.0, self.tema.bg_base);
@@ -2247,7 +2253,13 @@ impl eframe::App for MiaApp {
         
         // ===== CENTRAL PANEL =====
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(self.tema.bg_deep))
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.tema.bg_deep)
+                    // Margem lateral simétrica: o contador e os cards ficam à
+                    // mesma distância da barra lateral e da borda direita.
+                    .inner_margin(egui::Margin::symmetric(40, 0)),
+            )
             .show(ui, |ui| {
                 // Controls panel (Catalog only)
                 if matches!(self.aba, Aba::Catalogo) {
@@ -2357,15 +2369,17 @@ impl eframe::App for MiaApp {
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
-                        let gap = 18.0;
-                        // ~20px de offset da borda da barra lateral (era 60, agora 80)
-                        let margin = 80.0;
-                        // manter pelo menos 40px da borda direita/tarefa
-                        let avail = (ui.available_width() - margin - 40.0).max(200.0);
-                        // alvo menor para reduzir o tamanho dos cards (~5 por linha)
-                        let target = 180.0;
-                        let cols = (avail / (target + gap)).floor().max(1.0) as usize;
-                        let card_w = (avail - (cols - 1) as f32 * gap) / cols as f32;
+                        let gap = 16.0;
+                        // "Preencher linha": usa toda a largura disponível e
+                        // adiciona colunas conforme o espaço horizontal cresce,
+                        // respeitando uma largura mínima confortável por card.
+                        // A margem lateral já vem do CentralPanel (simétrica),
+                        // então os cards ficam equidistantes das duas bordas.
+                        let avail = ui.available_width().max(1.0);
+                        let min_card = 140.0;
+                        let cols = (((avail + gap) / (min_card + gap)).floor() as usize).max(1);
+                        let card_w =
+                            (avail - cols.saturating_sub(1) as f32 * gap) / cols as f32;
                         
                         let start = self.pagina * POR_PAGINA;
                         let end = (start + POR_PAGINA).min(self.obras.len());

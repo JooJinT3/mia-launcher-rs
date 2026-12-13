@@ -9,10 +9,10 @@ Feito em Rust com `eframe`/`egui`, funciona como aplicativo portátil no Windows
 
 ## ⬇ Baixar
 
-### [Baixar a versão mais recente para Windows (.exe)](https://github.com/JooJinT3/mia-launcher-rs/releases/download/1.0.1/mia-launcher-rs-1.0.1.exe)
+### [Baixar a versão mais recente para Windows (.exe)](https://github.com/JooJinT3/mia-launcher-rs/releases/download/1.0.2/mia-launcher-rs-1.0.2.exe)
 
 - Não precisa instalar: baixe, coloque em uma pasta e execute.
-- O nome do `.exe` inclui a versão (ex.: `mia-launcher-rs-1.0.1.exe`).
+- O nome do `.exe` inclui a versão (ex.: `mia-launcher-rs-1.0.2.exe`).
 - Histórico de versões: [Releases](https://github.com/JooJinT3/mia-launcher-rs/releases).
 - Depois de abrir, o próprio app verifica atualizações em **Configurações → Atualizações**.
 
@@ -35,7 +35,7 @@ Feito em Rust com `eframe`/`egui`, funciona como aplicativo portátil no Windows
 
 ## Como usar
 
-1. Baixe o `.exe` da versão desejada (ex.: `mia-launcher-rs-1.0.1.exe`) (ou use o arquivo em `dist/`).
+1. Baixe o `.exe` da versão desejada (ex.: `mia-launcher-rs-1.0.2.exe`) (ou use o arquivo em `dist/`).
 2. Coloque o executável em uma pasta de sua preferência.
 3. Execute. Na primeira vez, o app cria:
    - `MIA-DADOS/` — banco de dados, configurações e capas.
@@ -103,8 +103,8 @@ Para publicar uma nova versão:
 2. Crie e envie uma tag:
 
 ```powershell
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 O workflow em `.github/workflows/release.yml` compila o `.exe` em um runner

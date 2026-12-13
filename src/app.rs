@@ -1062,117 +1062,718 @@ fn aplicar_visuals(ctx: &egui::Context, tema: &Tema) {
 // ------------------------------------------------------------------ NEON BACKGROUND RENDERING
 impl MiaApp {
     fn draw_neon_background(&mut self, ctx: &egui::Context, rect: egui::Rect, dt: f32) {
-        if !self.tema.animate_bg { return; }
-        
-        self.bg_time += dt as f64;
-        self.bg_grid_offset += dt * 10.0;
-        if self.bg_grid_offset > 80.0 { self.bg_grid_offset = 0.0; }
-        
+        if self.tema.animate_bg {
+            self.bg_time += dt as f64;
+            self.bg_grid_offset += dt * 6.0;
+            if self.bg_grid_offset > 90.0 {
+                self.bg_grid_offset = 0.0;
+            }
+        }
+
+        let t = self.bg_time as f32;
+        let intensity = self.tema.neon_intensity.clamp(0.0, 1.0);
+        let accent = self.tema.neon_cyan;
+        let gold = self.tema.neon_magenta;
+        let cream = self.tema.text_primary;
+
         let painter = ctx.layer_painter(egui::LayerId::background());
-        let intensity = self.tema.neon_intensity;
-        
-        // 1. Subtle grid
-        let grid_color = self.tema.neon_cyan.gamma_multiply(0.02 * intensity);
-        let spacing = 80.0;
-        let offset = self.bg_grid_offset;
+
+        // 1. Base: gradiente quente (tinta preta sobre papel velho)
+        let base_topo = self.tema.bg_deep;
+        let base_baixo = self.tema.bg_base.lerp_to_gamma(accent, 0.02);
+        gradiente_vertical(&painter, rect, base_topo, base_baixo);
+
+        // 2. Grade de impressão (desliza muito devagar)
+        let spacing = 90.0;
+        let grid_color = cream.gamma_multiply(0.012 + 0.010 * intensity);
+        let off = self.bg_grid_offset;
         let w = rect.width();
         let h = rect.height();
-        
+
         for i in 0..=(w / spacing) as i32 + 1 {
-            let x = rect.left() + i as f32 * spacing - offset;
-            painter.line_segment([
-                egui::pos2(x, rect.top()),
-                egui::pos2(x, rect.bottom()),
-            ], egui::Stroke::new(0.5, grid_color));
+            let x = rect.left() + i as f32 * spacing - off;
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.0, grid_color),
+            );
         }
-        for i in 0..=(h / spacing) as i32 + 1 {
-            let y = rect.top() + i as f32 * spacing - offset;
-            painter.line_segment([
-                egui::pos2(rect.left(), y),
-                egui::pos2(rect.right(), y),
-            ], egui::Stroke::new(0.5, grid_color));
+        for j in 0..=(h / spacing) as i32 + 1 {
+            let y = rect.top() + j as f32 * spacing - off;
+            painter.line_segment(
+                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                egui::Stroke::new(1.0, grid_color),
+            );
         }
-        
-        // 2. Animated neon lines
+
+        // 3. Composição construtivista (geometria de cartaz)
+        // Arco vermelho no canto superior direito.
+        let arco = egui::pos2(rect.right() - rect.width() * 0.02, rect.top() - h * 0.06);
+        let raio = h * 0.55;
+        painter.circle_filled(arco, raio, accent.gamma_multiply(0.020));
+        painter.circle_stroke(arco, raio, egui::Stroke::new(1.5, accent.gamma_multiply(0.11)));
+        painter.circle_stroke(arco, raio * 0.72, egui::Stroke::new(1.0, cream.gamma_multiply(0.05)));
+
+        // Cunha diagonal (respira lentamente).
+        let osc = if self.tema.animate_bg {
+            (t * 0.25).sin() * 8.0
+        } else {
+            0.0
+        };
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(rect.right(), rect.top()),
+                egui::pos2(rect.right(), rect.top() + h * 0.26 + osc),
+                egui::pos2(rect.right() - rect.width() * 0.16, rect.top()),
+            ],
+            accent.gamma_multiply(0.065),
+            egui::Stroke::NONE,
+        ));
+
+        // Barras verticais no canto inferior esquerdo.
+        let bw = 14.0;
+        let bx = rect.left() + 18.0;
+        for (i, frac) in [0.12f32, 0.20, 0.07].iter().enumerate() {
+            let bh = h * frac;
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(bx + i as f32 * (bw + 8.0), rect.bottom() - bh),
+                egui::vec2(bw, bh),
+            );
+            painter.rect_filled(
+                bar,
+                1.0,
+                if i == 1 {
+                    accent.gamma_multiply(0.10)
+                } else {
+                    cream.gamma_multiply(0.045)
+                },
+            );
+        }
+
+        // Círculo creme vazado no canto inferior direito.
+        let canto = egui::pos2(rect.right() - rect.width() * 0.05, rect.bottom() + h * 0.10);
+        painter.circle_stroke(canto, h * 0.30, egui::Stroke::new(1.0, cream.gamma_multiply(0.05)));
+
+        // 4. Faixas de luz lentas (poeira em suspensão)
         for line in &mut self.bg_lines {
-            line.x += line.angle.cos() * line.speed * dt * 30.0;
-            line.y += line.angle.sin() * line.speed * dt * 30.0;
-            
-            // Wrap around
-            if line.x < rect.left() - 200.0 { line.x = rect.right() + 200.0; }
-            if line.x > rect.right() + 200.0 { line.x = rect.left() - 200.0; }
-            if line.y < rect.top() - 200.0 { line.y = rect.bottom() + 200.0; }
-            if line.y > rect.bottom() + 200.0 { line.y = rect.top() - 200.0; }
-            
+            if self.tema.animate_bg {
+                line.x += line.angle.cos() * line.speed * dt * 18.0;
+                line.y += line.angle.sin() * line.speed * dt * 18.0;
+
+                if line.x < rect.left() - 220.0 { line.x = rect.right() + 220.0; }
+                if line.x > rect.right() + 220.0 { line.x = rect.left() - 220.0; }
+                if line.y < rect.top() - 220.0 { line.y = rect.bottom() + 220.0; }
+                if line.y > rect.bottom() + 220.0 { line.y = rect.top() - 220.0; }
+            }
+
             let end_x = line.x + line.angle.cos() * line.length;
             let end_y = line.y + line.angle.sin() * line.length;
-            
-            // Pulsing alpha
-            let pulse = (self.bg_time * 2.0 + line.x as f64 * 0.01).sin() * 0.5 + 0.5;
-            let alpha = (line.alpha * pulse as f32 * intensity) as f32;
-            let color = line.color.gamma_multiply(alpha);
-            
-            // Main line with glow
-            painter.line_segment([
-                egui::pos2(line.x, line.y),
-                egui::pos2(end_x, end_y),
-            ], egui::Stroke::new(2.0, color));
-            
-            // Outer glow
-            painter.line_segment([
-                egui::pos2(line.x, line.y),
-                egui::pos2(end_x, end_y),
-            ], egui::Stroke::new(6.0, color.gamma_multiply(0.3)));
+            let pulse = (t * 1.3 + line.x * 0.01).sin() * 0.5 + 0.5;
+            let alpha = (line.alpha * (0.55 + 0.45 * pulse) * intensity * 0.8).clamp(0.0, 1.0);
+
+            painter.line_segment(
+                [egui::pos2(line.x, line.y), egui::pos2(end_x, end_y)],
+                egui::Stroke::new(2.0, line.color.gamma_multiply(alpha)),
+            );
+            painter.line_segment(
+                [egui::pos2(line.x, line.y), egui::pos2(end_x, end_y)],
+                egui::Stroke::new(7.0, line.color.gamma_multiply(alpha * 0.25)),
+            );
         }
-        
-        // 3. Corner accent glows (UNI FAN style)
-        let corners = [
-            (rect.left_top(), egui::Align2::LEFT_TOP),
-            (rect.right_top(), egui::Align2::RIGHT_TOP),
-            (rect.left_bottom(), egui::Align2::LEFT_BOTTOM),
-            (rect.right_bottom(), egui::Align2::RIGHT_BOTTOM),
-        ];
-        
-        for (pos, _align) in corners {
-            let pulse = (self.bg_time * 1.5).sin() * 0.5 + 0.5;
-            let r = 120.0 * intensity * pulse as f32;
-            painter.circle_filled(pos, r, self.tema.neon_cyan.gamma_multiply(0.015 * intensity * pulse as f32));
-            painter.circle_stroke(pos, r, egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.05 * intensity)));
-            
-            let r2 = 60.0 * intensity * pulse as f32;
-            painter.circle_filled(pos, r2, self.tema.neon_magenta.gamma_multiply(0.01 * intensity * pulse as f32));
+
+        // 5. Feixe de luz diagonal atravessando a tela.
+        if self.tema.animate_bg {
+            let fase = ((t * 0.022) % 1.7) - 0.35;
+            let feixe_x = rect.left() + fase * rect.width();
+            let brilho = 0.030 + 0.012 * ((t * 0.4).sin() * 0.5 + 0.5);
+            feixe_diagonal(
+                &painter,
+                rect,
+                feixe_x,
+                rect.width() * 0.14,
+                cream.gamma_multiply(brilho * intensity.max(0.2)),
+                0.35,
+            );
+
+            let fase2 = (((t * 0.013) + 0.55) % 1.9) - 0.45;
+            feixe_diagonal(
+                &painter,
+                rect,
+                rect.left() + fase2 * rect.width(),
+                rect.width() * 0.08,
+                gold.gamma_multiply(0.018 * intensity.max(0.2)),
+                -0.28,
+            );
         }
-        
-        // 4. Center subtle pulse
-        let center_pulse = (self.bg_time * 0.8).sin() * 0.5 + 0.5;
-        let center = rect.center();
-        let cr = 200.0 * intensity * center_pulse as f32;
-        painter.circle_filled(center, cr, self.tema.neon_amber.gamma_multiply(0.003 * intensity));
+
+        // 6. Pulso central muito discreto (calor da lâmpada).
+        let pulso = (t * 0.7).sin() * 0.5 + 0.5;
+        painter.circle_filled(
+            rect.center(),
+            240.0 + 30.0 * pulso,
+            accent.gamma_multiply(0.004 + 0.003 * pulso),
+        );
+
+        if self.tema.animate_bg {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
     }
+}
+
+// ------------------------------------------------------------------ ATMOSFERA / HELPERS DE PINTURA
+
+fn gradiente_vertical(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    topo: egui::Color32,
+    baixo: egui::Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), topo);
+    mesh.colored_vertex(rect.right_top(), topo);
+    mesh.colored_vertex(rect.right_bottom(), baixo);
+    mesh.colored_vertex(rect.left_bottom(), baixo);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Quadrilátero com uma cor por canto (gradiente em qualquer direção).
+fn gradiente_quad(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    tl: egui::Color32,
+    tr: egui::Color32,
+    br: egui::Color32,
+    bl: egui::Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), tl);
+    mesh.colored_vertex(rect.right_top(), tr);
+    mesh.colored_vertex(rect.right_bottom(), br);
+    mesh.colored_vertex(rect.left_bottom(), bl);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Feixe de luz inclinado, com as bordas suaves.
+fn feixe_diagonal(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    x: f32,
+    largura: f32,
+    cor: egui::Color32,
+    inclinacao: f32,
+) {
+    let dy = rect.height() * inclinacao;
+    let x0 = x;
+    let x1 = x + largura * 0.42;
+    let x2 = x + largura;
+    let vazio = egui::Color32::TRANSPARENT;
+
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(egui::pos2(x0, rect.top()), vazio);
+    mesh.colored_vertex(egui::pos2(x1, rect.top()), cor);
+    mesh.colored_vertex(egui::pos2(x2, rect.top()), vazio);
+    mesh.colored_vertex(egui::pos2(x0 + dy, rect.bottom()), vazio);
+    mesh.colored_vertex(egui::pos2(x1 + dy, rect.bottom()), cor);
+    mesh.colored_vertex(egui::pos2(x2 + dy, rect.bottom()), vazio);
+    // metade esquerda
+    mesh.add_triangle(0, 1, 4);
+    mesh.add_triangle(0, 4, 3);
+    // metade direita
+    mesh.add_triangle(1, 2, 5);
+    mesh.add_triangle(1, 5, 4);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Vinheta de filme: escurece as quatro bordas da tela.
+fn vinheta(painter: &egui::Painter, rect: egui::Rect, forca: u8) {
+    let preto = egui::Color32::from_black_alpha(forca);
+    let vazio = egui::Color32::TRANSPARENT;
+    let h = (rect.height() * 0.22).min(230.0);
+    let w = (rect.width() * 0.10).min(250.0);
+
+    gradiente_quad(
+        painter,
+        egui::Rect::from_min_max(rect.left_top(), egui::pos2(rect.right(), rect.top() + h)),
+        preto, preto, vazio, vazio,
+    );
+    gradiente_quad(
+        painter,
+        egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - h), rect.right_bottom()),
+        vazio, vazio, preto, preto,
+    );
+    gradiente_quad(
+        painter,
+        egui::Rect::from_min_max(rect.left_top(), egui::pos2(rect.left() + w, rect.bottom())),
+        preto, vazio, vazio, preto,
+    );
+    gradiente_quad(
+        painter,
+        egui::Rect::from_min_max(egui::pos2(rect.right() - w, rect.top()), rect.right_bottom()),
+        vazio, preto, preto, vazio,
+    );
+}
+
+/// Marca "MIA" em bloco vermelho recortado, estilo cartaz construtivista.
+fn pintar_marca(ui: &mut egui::Ui, tema: &Tema, w: f32, h: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let p = ui.painter();
+    let corte = h * 0.26;
+
+    // Halo quente atrás do bloco.
+    p.rect_filled(
+        rect.expand(3.0),
+        egui::CornerRadius::same(3),
+        tema.neon_cyan.gamma_multiply(0.14),
+    );
+
+    // Bloco com o canto inferior direito recortado.
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            rect.left_top(),
+            rect.right_top(),
+            egui::pos2(rect.right(), rect.bottom() - corte),
+            egui::pos2(rect.right() - corte, rect.bottom()),
+            rect.left_bottom(),
+        ],
+        tema.neon_cyan,
+        egui::Stroke::NONE,
+    ));
+
+    // Fio creme no topo (impressão).
+    p.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 4.0, rect.top() + 3.0),
+            egui::vec2(rect.width() - 10.0, 1.5),
+        ),
+        0.0,
+        tema.creme.gamma_multiply(0.55),
+    );
+
+    p.text(
+        egui::pos2(rect.center().x, rect.center().y + 1.0),
+        egui::Align2::CENTER_CENTER,
+        "MIA",
+        egui::FontId::proportional(h * 0.52),
+        tema.creme,
+    );
+
+    resp
+}
+
+
+/// Detalhes sobre a capa: moldura, cantoneiras, brilho e véu com autor/ano.
+fn pintar_capa_detalhes(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    h: f32,
+    t: f32,
+    tema: &Tema,
+    autor: &str,
+    ano: &str,
+) {
+    let p = ui.painter().with_clip_rect(rect);
+
+    // Moldura interna fina (o "passe-partout" do cartaz).
+    p.rect_stroke(
+        rect.shrink(0.5),
+        1.0,
+        egui::Stroke::new(1.0, tema.text_primary.gamma_multiply(0.05 + 0.12 * h)),
+        egui::StrokeKind::Inside,
+    );
+
+    // Cantoneiras de registro.
+    let len = 10.0;
+    let cor = tema.text_primary.gamma_multiply(0.10 + 0.45 * h);
+    let st = egui::Stroke::new(1.0, cor);
+    let r = rect.shrink(5.0);
+    p.line_segment([r.left_top(), egui::pos2(r.left() + len, r.top())], st);
+    p.line_segment([r.left_top(), egui::pos2(r.left(), r.top() + len)], st);
+    p.line_segment([r.right_bottom(), egui::pos2(r.right() - len, r.bottom())], st);
+    p.line_segment([r.right_bottom(), egui::pos2(r.right(), r.bottom() - len)], st);
+
+    if h <= 0.01 {
+        return;
+    }
+
+    // Brilho diagonal correndo pela capa.
+    let ciclo = (t * 0.5) % 1.0;
+    let x = rect.left() - rect.width() * 0.7 + ciclo * rect.width() * 2.4;
+    feixe_diagonal(
+        &p,
+        rect,
+        x,
+        rect.width() * 0.38,
+        tema.text_primary.gamma_multiply(0.20 * h),
+        0.22,
+    );
+
+    // Véu inferior com autor e ano.
+    let alto = rect.height() * 0.34;
+    let preto = egui::Color32::from_black_alpha((150.0 * h) as u8);
+    gradiente_quad(
+        &p,
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - alto),
+            rect.right_bottom(),
+        ),
+        egui::Color32::TRANSPARENT,
+        egui::Color32::TRANSPARENT,
+        preto,
+        preto,
+    );
+
+    let autor_curto = if autor.chars().count() > 26 {
+        format!("{}…", autor.chars().take(25).collect::<String>())
+    } else {
+        autor.to_string()
+    };
+    p.text(
+        egui::pos2(rect.left() + 8.0, rect.bottom() - 7.0),
+        egui::Align2::LEFT_BOTTOM,
+        autor_curto,
+        egui::FontId::proportional(9.0),
+        tema.text_primary.gamma_multiply(h),
+    );
+    p.text(
+        egui::pos2(rect.right() - 8.0, rect.bottom() - 7.0),
+        egui::Align2::RIGHT_BOTTOM,
+        ano,
+        egui::FontId::proportional(9.0),
+        tema.text_primary.gamma_multiply(0.75 * h),
+    );
+}
+
+/// Emblema geométrico do estado vazio.
+fn pintar_emblema(painter: &egui::Painter, rect: egui::Rect, tema: &Tema) {
+    let c = rect.center();
+    let r = rect.height() * 0.38;
+
+    painter.circle_filled(c, r * 0.62, tema.neon_cyan.gamma_multiply(0.10));
+    painter.circle_stroke(c, r, egui::Stroke::new(1.5, tema.neon_cyan.gamma_multiply(0.65)));
+
+    for i in 0..3 {
+        let off = (i as f32 - 1.0) * 12.0;
+        painter.line_segment(
+            [
+                egui::pos2(c.x - 34.0 + off, c.y + 26.0),
+                egui::pos2(c.x + 34.0 + off, c.y - 26.0),
+            ],
+            egui::Stroke::new(3.0, tema.text_primary.gamma_multiply(0.16)),
+        );
+    }
+
+    // Losango vermelho no topo do emblema.
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x, c.y - r - 12.0),
+            egui::pos2(c.x + 7.0, c.y - r),
+            egui::pos2(c.x, c.y - r + 12.0),
+            egui::pos2(c.x - 7.0, c.y - r),
+        ],
+        tema.neon_cyan,
+        egui::Stroke::NONE,
+    ));
+}
+
+// ------------------------------------------------------------------ ÍCONES VETORIAIS
+
+#[derive(Clone, Copy)]
+enum Icone {
+    Catalogo,
+    Downloads,
+    Sincronizar,
+    Indexar,
+    Kindle,
+    Config,
+}
+
+/// Ícones desenhados em linha: ficam nítidos e monocromáticos no tema.
+fn pintar_icone(painter: &egui::Painter, rect: egui::Rect, icone: Icone, cor: egui::Color32) {
+    let st = egui::Stroke::new(1.4, cor);
+    let c = rect.center();
+    let w = rect.width();
+    let h = rect.height();
+
+    match icone {
+        Icone::Catalogo => {
+            for i in 0..3 {
+                let y = rect.top() + h * (0.26 + i as f32 * 0.24);
+                painter.line_segment(
+                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                    st,
+                );
+                painter.circle_filled(egui::pos2(rect.left() + 0.5, y), 1.3, cor);
+            }
+        }
+        Icone::Downloads => {
+            let cx = c.x;
+            painter.line_segment(
+                [egui::pos2(cx, rect.top()), egui::pos2(cx, rect.top() + h * 0.52)],
+                st,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(cx - w * 0.20, rect.top() + h * 0.34),
+                    egui::pos2(cx, rect.top() + h * 0.56),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(cx + w * 0.20, rect.top() + h * 0.34),
+                    egui::pos2(cx, rect.top() + h * 0.56),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.top() + h * 0.70),
+                    egui::pos2(rect.left(), rect.bottom()),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.bottom()),
+                    egui::pos2(rect.right(), rect.bottom()),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(rect.right(), rect.top() + h * 0.70),
+                    egui::pos2(rect.right(), rect.bottom()),
+                ],
+                st,
+            );
+        }
+        Icone::Sincronizar => {
+            let r = w * 0.34;
+            painter.circle_stroke(c, r, st);
+            let ang = -0.9f32;
+            let px = c.x + r * ang.cos();
+            let py = c.y + r * ang.sin();
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(px, py - 4.0),
+                    egui::pos2(px + 5.0, py),
+                    egui::pos2(px, py + 4.0),
+                ],
+                cor,
+                egui::Stroke::NONE,
+            ));
+        }
+        Icone::Indexar => {
+            for i in 0..3 {
+                let y = rect.top() + h * (0.24 + i as f32 * 0.27);
+                painter.line_segment(
+                    [
+                        egui::pos2(rect.left(), y),
+                        egui::pos2(rect.left() + w * 0.62, y),
+                    ],
+                    st,
+                );
+            }
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(rect.right(), c.y),
+                    egui::pos2(rect.right() - w * 0.16, c.y - h * 0.15),
+                    egui::pos2(rect.right() - w * 0.32, c.y),
+                    egui::pos2(rect.right() - w * 0.16, c.y + h * 0.15),
+                ],
+                cor,
+                egui::Stroke::NONE,
+            ));
+        }
+        Icone::Kindle => {
+            let r = rect.shrink(w * 0.04);
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [r.left_top(), egui::pos2(r.center().x, r.center().y + h * 0.08)],
+                st,
+            );
+            painter.line_segment(
+                [r.right_top(), egui::pos2(r.center().x, r.center().y + h * 0.08)],
+                st,
+            );
+        }
+        Icone::Config => {
+            painter.circle_stroke(c, w * 0.20, st);
+            painter.circle_filled(c, w * 0.065, cor);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + w * 0.28 * a.cos(), c.y + w * 0.28 * a.sin()),
+                        egui::pos2(c.x + w * 0.40 * a.cos(), c.y + w * 0.40 * a.sin()),
+                    ],
+                    st,
+                );
+            }
+        }
+    }
+}
+
+fn linha_nav(
+    ui: &mut egui::Ui,
+    icone: Icone,
+    titulo: &str,
+    ativo: bool,
+    tema: &Tema,
+) -> egui::Response {
+    let largura = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(largura, 42.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+
+    if ativo {
+        p.rect_filled(rect, egui::CornerRadius::same(9), tema.neon_cyan);
+        p.rect_stroke(
+            rect.expand(2.0),
+            egui::CornerRadius::same(11),
+            egui::Stroke::new(1.0, tema.neon_cyan.gamma_multiply(0.22)),
+            egui::StrokeKind::Outside,
+        );
+        p.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 1.0, rect.top() + 9.0),
+                egui::vec2(3.0, rect.height() - 18.0),
+            ),
+            2.0,
+            tema.creme,
+        );
+    } else if resp.hovered() {
+        p.rect_filled(
+            rect,
+            egui::CornerRadius::same(9),
+            tema.bg_glass.gamma_multiply(0.55),
+        );
+        p.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 1.0, rect.top() + 9.0),
+                egui::vec2(2.0, rect.height() - 18.0),
+            ),
+            1.0,
+            tema.neon_cyan.gamma_multiply(0.55),
+        );
+    }
+
+    let cor = if ativo { tema.creme } else { tema.text_secondary };
+    let ir = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 22.0, rect.center().y),
+        egui::vec2(15.0, 15.0),
+    );
+    pintar_icone(p, ir, icone, cor);
+    p.text(
+        egui::pos2(rect.left() + 40.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        titulo,
+        egui::FontId::proportional(13.5),
+        cor,
+    );
+
+    resp
+}
+
+fn linha_acao(
+    ui: &mut egui::Ui,
+    icone: Icone,
+    titulo: &str,
+    tema: &Tema,
+) -> egui::Response {
+    let largura = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(largura, 36.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+
+    p.rect_filled(
+        rect,
+        egui::CornerRadius::same(8),
+        if resp.hovered() {
+            tema.bg_glass.gamma_multiply(0.55)
+        } else {
+            egui::Color32::TRANSPARENT
+        },
+    );
+    p.rect_stroke(
+        rect,
+        egui::CornerRadius::same(8),
+        egui::Stroke::new(1.0, tema.text_primary.gamma_multiply(0.08)),
+        egui::StrokeKind::Inside,
+    );
+    if resp.hovered() {
+        p.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 1.0, rect.top() + 8.0),
+                egui::vec2(2.0, rect.height() - 16.0),
+            ),
+            1.0,
+            tema.neon_cyan.gamma_multiply(0.7),
+        );
+    }
+
+    let ir = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 20.0, rect.center().y),
+        egui::vec2(14.0, 14.0),
+    );
+    pintar_icone(p, ir, icone, tema.text_secondary);
+    p.text(
+        egui::pos2(rect.left() + 38.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        titulo,
+        egui::FontId::proportional(12.5),
+        tema.text_secondary,
+    );
+
+    resp
 }
 
 // ------------------------------------------------------------------ UI COMPONENTS
 impl MiaApp {
-    fn neon_card_frame(&self, hover: bool, selected: bool) -> egui::Frame {
+    /// Vinheta pintada por cima de tudo (profundidade de filme).
+    fn overlay_atmosfera(&self, ctx: &egui::Context) {
+        let rect = ctx.viewport_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("mia_atmosfera"),
+        ));
+
+        vinheta(&painter, rect, 46);
+    }
+
+    fn neon_card_frame(&self, hover: f32, selected: bool) -> egui::Frame {
+        let h = hover.clamp(0.0, 1.0);
         let mut frame = egui::Frame::NONE
-            .fill(self.tema.bg_elevated)
-            .corner_radius(egui::CornerRadius::same(14))
+            .fill(self.tema.bg_elevated.lerp_to_gamma(self.tema.bg_glass, 0.45 * h))
+            .corner_radius(egui::CornerRadius::same(13))
             // Padding interno real: a capa fica dentro da moldura (não cobre
             // os cantos arredondados nem vaza para fora do contorno).
             .inner_margin(egui::Margin::same(6))
             .shadow(egui::epaint::Shadow {
-                color: self.tema.neon_cyan.gamma_multiply(if hover { 0.12 } else { 0.05 }),
-                offset: [0, if hover { 8 } else { 4 }],
-                blur: if hover { 24 } else { 16 },
+                color: self.tema.neon_cyan.gamma_multiply(0.04 + 0.18 * h),
+                offset: [0, (3.0 + 7.0 * h) as i8],
+                blur: (14.0 + 22.0 * h) as u8,
                 spread: 0,
             });
-        
-        if hover {
-            frame = frame.stroke(egui::Stroke::new(1.5, self.tema.neon_cyan.gamma_multiply(0.6)));
+
+        if h > 0.01 {
+            frame = frame.stroke(egui::Stroke::new(
+                1.0 + h,
+                self.tema.neon_cyan.gamma_multiply(0.25 + 0.5 * h),
+            ));
         } else if selected {
-            frame = frame.stroke(egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.5)));
+            frame = frame.stroke(egui::Stroke::new(
+                1.0,
+                self.tema.neon_magenta.gamma_multiply(0.5),
+            ));
         } else {
-            frame = frame.stroke(egui::Stroke::new(1.0, self.tema.bg_glass));
+            frame = frame.stroke(egui::Stroke::new(
+                1.0,
+                self.tema.text_primary.gamma_multiply(0.05),
+            ));
         }
         frame
     }
@@ -1211,8 +1812,11 @@ impl MiaApp {
         let bar_h = if tem_kindle { 44.0 } else { 0.0 };
         let card_h = capa_h + bar_h + pad * 2.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
-        let hover = resp.hovered();
-        let frame = self.neon_card_frame(hover, false);
+        // Hover do card inteiro: o `resp` sozinho só detecta a moldura, porque
+        // a capa é um widget filho (Sense::click) e fica por cima no hit-test.
+        let hovered = ui.rect_contains_pointer(rect);
+        let h = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.16);
+        let frame = self.neon_card_frame(h, false);
         let mut card_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect)
@@ -1281,6 +1885,17 @@ impl MiaApp {
                     );
                 }
             }
+
+            // Moldura de impressão, cantoneiras e brilho de hover sobre a capa.
+            pintar_capa_detalhes(
+                ui,
+                capa_rect,
+                h,
+                self.bg_time as f32,
+                &self.tema,
+                &obra.autor,
+                &obra.ano,
+            );
 
             // Hover: apenas o cursor indica que a capa é clicável
             if capa_resp.hovered() {
@@ -1999,26 +2614,46 @@ impl eframe::App for MiaApp {
             self.buscar_atualizacoes(false);
         }
         
-        // Deep background
-        ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.viewport_rect(), 0.0, self.tema.bg_deep);
+        // (O fundo profundo é desenhado em `draw_neon_background`; pintar por
+        // cima aqui esconderia as texturas e a luz.)
         
         // ===== TOP BAR =====
-        egui::Panel::top("top_bar")
+        let topo = egui::Panel::top("top_bar")
             .frame(egui::Frame::NONE
-                .fill(self.tema.bg_base)
-                .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.15)))
-                .inner_margin(egui::Margin::symmetric(24, 14))
+                .fill(self.tema.bg_base.gamma_multiply(0.94))
+                .inner_margin(egui::Margin::symmetric(26, 12))
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    // Logo
-                    ui.label(egui::RichText::new("MIA").size(28.0).strong().color(self.tema.neon_cyan));
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Arquivo Revolucionário").size(12.0).color(self.tema.text_muted));
+                    // Marca em bloco vermelho (cartaz)
+                    pintar_marca(ui, &self.tema, 62.0, 30.0);
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("ARQUIVO REVOLUCIONÁRIO")
+                                .size(9.5)
+                                .strong()
+                                .color(self.tema.text_secondary)
+                                .family(egui::FontFamily::Monospace),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("Biblioteca digital · v{}", env!("CARGO_PKG_VERSION")))
+                                .size(9.5)
+                                .color(self.tema.text_dim),
+                        );
+                    });
                     
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Pulso vermelho (sinal de vida)
+                        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        let pulso = (self.bg_time as f32 * 1.6).sin() * 0.5 + 0.5;
+                        ui.painter().circle_filled(dot.center(), 2.5, self.tema.neon_cyan);
+                        ui.painter().circle_stroke(
+                            dot.center(),
+                            3.0 + 4.0 * pulso,
+                            egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.35 * (1.0 - pulso))),
+                        );
+                        ui.add_space(10.0);
                         // Stats
                         if self.stats.1 > 0 {
                             ui.label(egui::RichText::new(format!("{} / {} autores", self.stats.0, self.stats.1)).size(11.0).color(self.tema.text_dim));
@@ -2064,36 +2699,66 @@ impl eframe::App for MiaApp {
                     });
                 });
             });
+
+        // Fio de impressão na base do cabeçalho + marca vermelha.
+        {
+            let r = topo.response.rect;
+            let p = ui.painter();
+            p.hline(
+                r.left()..=r.right(),
+                r.bottom(),
+                egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.07)),
+            );
+            p.hline(
+                r.left()..=r.left() + 96.0,
+                r.bottom(),
+                egui::Stroke::new(2.0, self.tema.neon_cyan.gamma_multiply(0.9)),
+            );
+        }
         
         // ===== SEARCH BAR (Catalog only) =====
         if matches!(self.aba, Aba::Catalogo) {
             egui::Panel::top("search_bar")
                 .frame(egui::Frame::NONE
-                    .fill(self.tema.bg_deep)
+                    .fill(self.tema.bg_deep.gamma_multiply(0.78))
                     .inner_margin(egui::Margin::symmetric(24, 10))
                 )
                 .show(ui, |ui| {
-                    egui::Frame::NONE
-                        .fill(self.tema.bg_elevated)
+                    let barra = egui::Frame::NONE
+                        .fill(self.tema.bg_elevated.gamma_multiply(0.96))
                         .corner_radius(egui::CornerRadius::same(14))
-                        .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.3)))
+                        .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.08)))
                         .inner_margin(egui::Margin::symmetric(18, 14))
                         .shadow(egui::epaint::Shadow {
-                            color: self.tema.neon_cyan.gamma_multiply(0.1),
-                            offset: [0, 4],
-                            blur: 20,
+                            color: egui::Color32::from_black_alpha(90),
+                            offset: [0, 6],
+                            blur: 26,
                             spread: 0,
                         })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("🔍").size(18.0).color(self.tema.text_muted));
+                                let (lupa, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                                let c = lupa.center() - egui::vec2(1.0, 1.0);
+                                ui.painter().circle_stroke(
+                                    c,
+                                    5.5,
+                                    egui::Stroke::new(1.5, self.tema.text_muted),
+                                );
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(c.x + 4.0, c.y + 4.0),
+                                        egui::pos2(c.x + 8.5, c.y + 8.5),
+                                    ],
+                                    egui::Stroke::new(1.5, self.tema.text_muted),
+                                );
                                 
                                 let resp_busca = ui.add(
                                     egui::TextEdit::singleline(&mut self.busca_global)
                                         .hint_text("Buscar autor, título, ano…")
                                         .font(egui::FontId::proportional(15.0))
                                         .desired_width(f32::INFINITY)
-                                        
+                                        .background_color(self.tema.bg_deep.gamma_multiply(0.75))
+                                        .margin(egui::Margin::symmetric(10, 6))
                                 );
                                 self.selecionar_tudo_com_ctrl_a(ui, &resp_busca, &self.busca_global);
                                 
@@ -2115,7 +2780,7 @@ impl eframe::App for MiaApp {
                                 
                                 if !self.filtro_autor.is_empty() || !self.filtro_ano.is_empty() || !self.filtro_titulo.is_empty() || self.autor_selecionado.is_some() {
                                     if ui.add(
-                                        egui::Button::new(egui::RichText::new("🗑 Limpar").size(12.0).color(self.tema.text_secondary))
+                                        egui::Button::new(egui::RichText::new("Limpar").size(12.0).color(self.tema.text_secondary))
                                             .fill(egui::Color32::TRANSPARENT)
                                             .corner_radius(egui::CornerRadius::same(8))
                                     ).clicked() {
@@ -2130,6 +2795,28 @@ impl eframe::App for MiaApp {
                                 }
                             });
                         });
+
+                    // Fio vermelho e luz de varredura na base da busca.
+                    let br = barra.response.rect;
+                    let p = ui.painter();
+                    p.rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(br.left() + 1.0, br.top() + 11.0),
+                            egui::vec2(3.0, br.height() - 22.0),
+                        ),
+                        2.0,
+                        self.tema.neon_cyan,
+                    );
+                    let pulso = (self.bg_time as f32 * 1.1).sin() * 0.5 + 0.5;
+                    let centro = br.left() + br.width() * (0.2 + 0.6 * pulso);
+                    p.rect_filled(
+                        egui::Rect::from_center_size(
+                            egui::pos2(centro, br.bottom()),
+                            egui::vec2(br.width() * 0.34, 2.0),
+                        ),
+                        1.0,
+                        self.tema.neon_cyan.gamma_multiply(0.05 + 0.12 * pulso),
+                    );
                 });
         }
         
@@ -2137,22 +2824,44 @@ impl eframe::App for MiaApp {
         egui::Panel::left("sidebar")
             .exact_size(240.0)
             .frame(egui::Frame::NONE
-                .fill(self.tema.bg_base)
-                .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.1)))
+                .fill(self.tema.bg_base.gamma_multiply(0.92))
+                .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.06)))
                 .inner_margin(egui::Margin::symmetric(16, 20))
             )
             .show(ui, |ui| {
-                // Logo
+                // Espaçamento mais apertado: no tamanho padrão da janela
+                // (1240×780) todas as ações da barra lateral precisam caber.
+                ui.spacing_mut().item_spacing.y = 4.0;
+
+                // Marca
                 ui.vertical_centered(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(egui::RichText::new("MIA").size(32.0).strong().color(self.tema.neon_cyan));
-                    ui.label(egui::RichText::new("Biblioteca").size(11.0).color(self.tema.text_dim));
-                    ui.add_space(20.0);
+                    ui.add_space(10.0);
+                    pintar_marca(ui, &self.tema, 94.0, 40.0);
+                    ui.add_space(9.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("★").size(9.0).color(self.tema.neon_magenta));
+                        ui.label(
+                            egui::RichText::new("BIBLIOTECA")
+                                .size(9.0)
+                                .strong()
+                                .color(self.tema.text_muted)
+                                .family(egui::FontFamily::Monospace),
+                        );
+                        ui.label(egui::RichText::new("★").size(9.0).color(self.tema.neon_magenta));
+                    });
+                    ui.add_space(18.0);
                     
-                    // Neon divider
+                    // Fio de impressão com marca vermelha central
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 2.0), egui::Sense::hover());
-                    ui.painter().hline(
-                        rect.left() + 20.0..=rect.right() - 20.0,
+                    let p = ui.painter();
+                    p.hline(
+                        rect.left() + 18.0..=rect.right() - 18.0,
+                        rect.center().y,
+                        egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.11)),
+                    );
+                    let meio = rect.center().x;
+                    p.hline(
+                        meio - 26.0..=meio + 26.0,
                         rect.center().y,
                         egui::Stroke::new(2.0, self.tema.neon_cyan),
                     );
@@ -2161,28 +2870,13 @@ impl eframe::App for MiaApp {
                 
                 // Nav
                 let nav_items = [
-                    (Aba::Catalogo, "📚", "Catálogo", "Buscar e baixar obras"),
-                    (Aba::Downloads, "📁", "Downloads", "Arquivos locais"),
+                    (Aba::Catalogo, Icone::Catalogo, "Catálogo", "Buscar e baixar obras"),
+                    (Aba::Downloads, Icone::Downloads, "Downloads", "Arquivos locais"),
                 ];
                 
                 for (aba, icone, titulo, desc) in nav_items {
                     let ativo = self.aba == aba;
-                    let resp = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(format!("{}  {}", icone, titulo))
-                                .size(14.0)
-                                .color(if ativo { self.tema.bg_deep } else { self.tema.text_secondary })
-                                .strong()
-                        )
-                        .fill(if ativo { self.tema.neon_cyan } else { egui::Color32::TRANSPARENT })
-                        .stroke(if ativo { egui::Stroke::NONE } else { egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.3)) })
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .min_size(egui::vec2(ui.available_width(), 42.0))
-                        .wrap()
-                    );
-                    if resp.hovered() && !ativo {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    let resp = linha_nav(ui, icone, titulo, ativo, &self.tema);
                     if resp.clicked() {
                         self.aba = aba;
                         self.atualizar_view();
@@ -2196,7 +2890,17 @@ impl eframe::App for MiaApp {
                 ui.add_space(18.0);
 
                 // Formato global de download
-                ui.label(egui::RichText::new("FORMATO DE DOWNLOAD").size(10.0).strong().color(self.tema.text_dim));
+                ui.horizontal(|ui| {
+                    let (marca, _) = ui.allocate_exact_size(egui::vec2(9.0, 1.0), egui::Sense::hover());
+                    ui.painter().rect_filled(marca, 0.0, self.tema.neon_cyan);
+                    ui.label(
+                        egui::RichText::new("FORMATO DE DOWNLOAD")
+                            .size(9.0)
+                            .strong()
+                            .color(self.tema.text_dim)
+                            .family(egui::FontFamily::Monospace),
+                    );
+                });
                 ui.add_space(8.0);
                 let mut sel = self.formato.clone();
                 egui::ComboBox::from_id_salt("fmt_sidebar")
@@ -2220,37 +2924,43 @@ impl eframe::App for MiaApp {
                 ui.add_space(24.0);
                 
                 // Divider
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-                ui.painter().hline(
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 2.0), egui::Sense::hover());
+                let p = ui.painter();
+                p.hline(
                     rect.left()..=rect.right(),
                     rect.center().y,
-                    egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.2)),
+                    egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.09)),
+                );
+                p.hline(
+                    rect.left()..=rect.left() + 22.0,
+                    rect.center().y,
+                    egui::Stroke::new(2.0, self.tema.neon_cyan.gamma_multiply(0.85)),
                 );
                 ui.add_space(16.0);
                 
                 // Actions
-                ui.label(egui::RichText::new("AÇÕES").size(10.0).strong().color(self.tema.text_dim));
+                ui.horizontal(|ui| {
+                    let (marca, _) = ui.allocate_exact_size(egui::vec2(9.0, 1.0), egui::Sense::hover());
+                    ui.painter().rect_filled(marca, 0.0, self.tema.neon_cyan);
+                    ui.label(
+                        egui::RichText::new("AÇÕES")
+                            .size(9.0)
+                            .strong()
+                            .color(self.tema.text_dim)
+                            .family(egui::FontFamily::Monospace),
+                    );
+                });
                 ui.add_space(10.0);
                 
                 let actions = [
-                    ("🔄", "Sincronizar", self.sync_pendente.is_some()),
-                    ("📑", "Indexar acervo", self.indice_pendente.is_some()),
-                    ("📧", "Kindle", false),
-                    ("⚙️", "Configurações", false),
+                    (Icone::Sincronizar, "Sincronizar"),
+                    (Icone::Indexar, "Indexar acervo"),
+                    (Icone::Kindle, "Kindle"),
+                    (Icone::Config, "Configurações"),
                 ];
                 
-                for (icone, label, _loading) in actions {
-                    let resp = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(format!("{}  {}", icone, label))
-                                .size(13.0)
-                                .color(self.tema.text_secondary)
-                        )
-                        .fill(egui::Color32::TRANSPARENT)
-                        .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.3)))
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .min_size(egui::vec2(ui.available_width(), 36.0))
-                    );
+                for (icone, label) in actions {
+                    let resp = linha_acao(ui, icone, label, &self.tema);
                     if resp.clicked() {
                         match label {
                             "Sincronizar" => self.alternar_sync(),
@@ -2277,24 +2987,64 @@ impl eframe::App for MiaApp {
                         ui.label(egui::RichText::new("Indexando títulos...").size(11.0).color(self.tema.neon_cyan));
                     });
                 }
+
+                // Composição construtivista no rodapé + versão.
+                let restante = ui.available_rect_before_wrap();
+                if restante.height() > 150.0 {
+                    let p = ui.painter();
+                    let base = egui::Rect::from_min_size(
+                        egui::pos2(restante.left() + 4.0, restante.bottom() - 92.0),
+                        egui::vec2(restante.width() - 8.0, 56.0),
+                    );
+                    p.rect_filled(
+                        egui::Rect::from_min_size(base.left_top(), egui::vec2(base.width() * 0.5, 1.5)),
+                        0.0,
+                        self.tema.text_primary.gamma_multiply(0.10),
+                    );
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            base.left_bottom(),
+                            egui::pos2(base.left() + base.width() * 0.42, base.top()),
+                            egui::pos2(base.left() + base.width() * 0.84, base.bottom()),
+                        ],
+                        self.tema.neon_cyan.gamma_multiply(0.16),
+                        egui::Stroke::NONE,
+                    ));
+                    p.circle_stroke(
+                        egui::pos2(base.right() - 18.0, base.top() + 16.0),
+                        15.0,
+                        egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.20)),
+                    );
+                    p.circle_filled(
+                        egui::pos2(base.right() - 18.0, base.top() + 16.0),
+                        3.0,
+                        self.tema.neon_magenta.gamma_multiply(0.8),
+                    );
+                    p.text(
+                        egui::pos2(restante.left() + 2.0, restante.bottom() - 8.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        concat!("v", env!("CARGO_PKG_VERSION")),
+                        egui::FontId::monospace(9.0),
+                        self.tema.text_dim,
+                    );
+                }
             });
         
         // ===== CENTRAL PANEL =====
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(self.tema.bg_deep)
-                    // Margem lateral simétrica: o contador e os cards ficam à
-                    // mesma distância da barra lateral e da borda direita.
+                    // Sem preenchimento: o fundo (gradiente, geometria e luz)
+                    // aparece atrás da grade, dando profundidade.
                     .inner_margin(egui::Margin::symmetric(40, 0)),
             )
             .show(ui, |ui| {
                 // Controls panel (Catalog only)
                 if matches!(self.aba, Aba::Catalogo) {
-                    egui::Frame::NONE
-                        .fill(self.tema.bg_elevated)
+                    let filtros = egui::Frame::NONE
+                        .fill(self.tema.bg_elevated.gamma_multiply(0.76))
                         .corner_radius(egui::CornerRadius::same(12))
-                        .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.2)))
+                        .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.07)))
                         .inner_margin(egui::Margin::symmetric(20, 12))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -2353,6 +3103,19 @@ impl eframe::App for MiaApp {
                                 self.autocomplete(ui, &resp_titulo, Sugestao::Titulo);
                             });
                         });
+
+                    // Marca vermelha no painel de filtros.
+                    {
+                        let r = filtros.response.rect;
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(r.left() + 1.0, r.top() + 10.0),
+                                egui::vec2(3.0, r.height() - 20.0),
+                            ),
+                            2.0,
+                            self.tema.neon_cyan.gamma_multiply(0.9),
+                        );
+                    }
                     ui.add_space(16.0);
                 } else {
                     ui.add_space(16.0);
@@ -2365,8 +3128,35 @@ impl eframe::App for MiaApp {
                     let total_paginas = self.obras.len().div_ceil(POR_PAGINA).max(1);
                     self.pagina = self.pagina.min(total_paginas - 1);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{} obras · p. {} / {}", self.obras.len(), self.pagina + 1, total_paginas)).size(11.0).color(self.tema.text_dim));
-                        ui.separator();
+                        // Contador em estilo técnico.
+                        let (ponto, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
+                        ui.painter().circle_filled(ponto.center(), 2.0, self.tema.neon_cyan);
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!("{:02}", self.obras.len()))
+                                .size(12.0)
+                                .strong()
+                                .color(self.tema.text_primary)
+                                .family(egui::FontFamily::Monospace),
+                        );
+                        ui.label(
+                            egui::RichText::new("OBRAS")
+                                .size(9.0)
+                                .color(self.tema.text_dim)
+                                .family(egui::FontFamily::Monospace),
+                        );
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new(format!("PÁGINA {:02}/{:02}", self.pagina + 1, total_paginas))
+                                .size(9.0)
+                                .color(self.tema.text_dim)
+                                .family(egui::FontFamily::Monospace),
+                        );
+                        ui.add_space(14.0);
+                        let (risco, _) = ui.allocate_exact_size(egui::vec2(1.0, 14.0), egui::Sense::hover());
+                        ui.painter().rect_filled(risco, 0.0, self.tema.text_primary.gamma_multiply(0.12));
+                        ui.add_space(14.0);
+
                         let window = 3;
                         let start = self.pagina.saturating_sub(window);
                         let end = (self.pagina + window + 1).min(total_paginas);
@@ -2384,14 +3174,27 @@ impl eframe::App for MiaApp {
                                 } else {
                                     self.neon_button(&label, false, true)
                                 };
-                                if ui.add(btn.min_size(egui::vec2(32.0, 32.0))).clicked() && !active {
+                                let resp = ui.add(btn.min_size(egui::vec2(30.0, 30.0)));
+                                if active {
+                                    let pulso = (self.bg_time as f32 * 1.3).sin() * 0.5 + 0.5;
+                                    ui.painter().rect_stroke(
+                                        resp.rect.expand(1.5),
+                                        egui::CornerRadius::same(9),
+                                        egui::Stroke::new(
+                                            1.0,
+                                            self.tema.neon_cyan.gamma_multiply(0.15 + 0.20 * pulso),
+                                        ),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                                if resp.clicked() && !active {
                                     self.pagina = p;
                                     self.pedir_capas_pagina();
                                 }
                             }
                         }
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                 }
                 
                 // Grid
@@ -2418,14 +3221,26 @@ impl eframe::App for MiaApp {
                         
                         while idx < end {
                             if !first_row {
-                                // Subtle shelf divider
-                                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
-                                ui.painter().hline(
-                                    rect.left() + 10.0..=rect.right() - 10.0,
-                                    rect.center().y,
-                                    egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.15)),
+                                // Prateleira: fio de impressão + marca vermelha.
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+                                let p = ui.painter();
+                                let y = rect.center().y;
+                                p.hline(
+                                    rect.left()..=rect.right(),
+                                    y,
+                                    egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.05)),
                                 );
-                                ui.add_space(10.0);
+                                p.hline(
+                                    rect.left()..=rect.left() + 26.0,
+                                    y,
+                                    egui::Stroke::new(2.0, self.tema.neon_cyan.gamma_multiply(0.8)),
+                                );
+                                p.circle_filled(
+                                    egui::pos2(rect.right() - 4.0, y),
+                                    1.5,
+                                    self.tema.neon_magenta.gamma_multiply(0.6),
+                                );
+                                ui.add_space(8.0);
                             }
                             first_row = false;
                             
@@ -2442,10 +3257,14 @@ impl eframe::App for MiaApp {
                         }
                         
                         if self.obras.is_empty() {
-                            ui.add_space(100.0);
+                            ui.add_space(90.0);
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
-                                    ui.label(egui::RichText::new("📭").size(64.0).color(self.tema.text_dim));
+                                    let (emblema, _) = ui.allocate_exact_size(
+                                        egui::vec2(190.0, 130.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    pintar_emblema(ui.painter(), emblema, &self.tema);
                                     ui.add_space(16.0);
                                     ui.label(egui::RichText::new("Nenhuma obra encontrada").size(18.0).color(self.tema.text_secondary));
                                     ui.add_space(6.0);
@@ -2458,6 +3277,9 @@ impl eframe::App for MiaApp {
         
         // Modals
         self.janelas(&ctx);
+
+        // Textura e vinheta por cima de tudo (dão matéria à interface).
+        self.overlay_atmosfera(&ctx);
     }
 }
 

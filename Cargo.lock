@@ -3226,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "mia-launcher-rs"
-version = "1.0.2"
+version = "1.0.4"
 dependencies = [
  "ab_glyph",
  "anyhow",

@@ -66,6 +66,7 @@ pub(crate) enum Msg {
     DownloadOk { fmt: String },
     DownloadFalha(String),
     CapaPronta { chave: String, img: egui::ColorImage },
+    CapasArteAtualizada(Vec<String>),
     SyncProgresso(String),
     SyncFim(usize, usize, Vec<String>),
     IndiceProgresso(String),

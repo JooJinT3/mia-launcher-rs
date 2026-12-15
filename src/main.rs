@@ -98,6 +98,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([1000.0, 650.0])
+            .with_icon(icone_mia())
             .with_title("MIA LAUNCHER // BIBLIOTECA REVOLUCIONÁRIA"),
         ..Default::default()
     };
@@ -106,6 +107,77 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(MiaApp::new(cc)))),
     )
+}
+
+/// Ícone da janela: cartaz vermelho com estrela dourada e moldura creme.
+fn icone_mia() -> egui::IconData {
+    let n = 64u32;
+    let mut rgba = vec![0u8; (n * n * 4) as usize];
+    let vermelho = [0xD0u8, 0x00, 0x00];
+    let creme = [0xF2u8, 0xED, 0xE4];
+    let ouro = [0xFFu8, 0xC4, 0x00];
+    let escuro = [0x6Eu8, 0x00, 0x00];
+    for y in 0..n {
+        for x in 0..n {
+            // canto inferior direito recortado (chanfro)
+            let chanfro = (x + y) > 108;
+            if chanfro {
+                continue;
+            }
+            let mut c = vermelho;
+            // faixa diagonal escura no rodapé
+            if (y as f32 - (x as f32 * 0.35 + 36.0)).abs() < 5.0 && y > 40 {
+                c = escuro;
+            }
+            // moldura creme
+            if x < 4 || y < 4 || x >= n - 4 || y >= n - 4 {
+                c = creme;
+            } else if x == 5 || y == 5 || x == n - 6 || y == n - 6 {
+                c = ouro;
+            }
+            let idx = ((y * n + x) * 4) as usize;
+            rgba[idx] = c[0];
+            rgba[idx + 1] = c[1];
+            rgba[idx + 2] = c[2];
+            rgba[idx + 3] = 255;
+        }
+    }
+    // estrela dourada de 5 pontas no centro
+    for i in 0..5u32 {
+        let a0 = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0;
+        let a1 = a0 + std::f32::consts::TAU / 10.0;
+        let a2 = a0 + std::f32::consts::TAU / 5.0;
+        let p0 = (31.5 + 17.0 * a0.cos(), 31.5 + 17.0 * a0.sin());
+        let p1 = (31.5 + 7.0 * a1.cos(), 31.5 + 7.0 * a1.sin());
+        let p2 = (31.5 + 17.0 * a2.cos(), 31.5 + 17.0 * a2.sin());
+        let min_x = p0.0.min(p1.0).min(p2.0).floor() as i32;
+        let max_x = p0.0.max(p1.0).max(p2.0).ceil() as i32;
+        let min_y = p0.1.min(p1.1).min(p2.1).floor() as i32;
+        let max_y = p0.1.max(p1.1).max(p2.1).ceil() as i32;
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                if x < 0 || y < 0 || x >= n as i32 || y >= n as i32 {
+                    continue;
+                }
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let s = |a: (f32, f32), b: (f32, f32), p: (f32, f32)| {
+                    (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+                };
+                let d1 = s(p0, p1, (px, py));
+                let d2 = s(p1, p2, (px, py));
+                let d3 = s(p2, p0, (px, py));
+                if (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0) {
+                    let idx = ((y as u32 * n + x as u32) * 4) as usize;
+                    rgba[idx] = ouro[0];
+                    rgba[idx + 1] = ouro[1];
+                    rgba[idx + 2] = ouro[2];
+                    rgba[idx + 3] = 255;
+                }
+            }
+        }
+    }
+    egui::IconData { rgba, width: n, height: n }
 }
 
 // ---------------------------------------------------------------- atualização

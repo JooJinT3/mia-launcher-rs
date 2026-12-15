@@ -88,6 +88,70 @@ pub struct MiaApp {
     bg_time: f64,
     bg_lines: Vec<NeonLine>,
     bg_grid_offset: f32,
+
+    // Estado de UI (não persistido)
+    foco_busca: bool,
+    sidebar_recolhida: bool,
+    tempo_pagina: f64,
+}
+
+/// Fontes embutidas (OFL): Bebas Neue para títulos/cartaz e IBM Plex Mono
+/// para dados técnicos e metadados.
+fn instalar_fontes(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    fonts.font_data.insert(
+        "mia_display".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/BebasNeue-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "mia_mono".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/IBMPlexMono-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "mia_mono_sb".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/IBMPlexMono-SemiBold.ttf"
+        ))),
+    );
+
+    // Monospace: Plex Mono na frente (fallback para os símbolos do egui).
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(0, "mia_mono".into());
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(1, "mia_mono_sb".into());
+
+    // Família "display" (cartaz) com fallback para a proporcional padrão.
+    let fallback: Vec<String> = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut display = vec!["mia_display".to_string()];
+    display.extend(fallback);
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("display".into()), display);
+
+    ctx.set_fonts(fonts);
+}
+
+fn fonte_display(t: f32) -> egui::FontId {
+    egui::FontId::new(t, egui::FontFamily::Name("display".into()))
+}
+
+fn fonte_mono(t: f32) -> egui::FontId {
+    egui::FontId::new(t, egui::FontFamily::Monospace)
 }
 
 #[derive(Clone)]
@@ -109,6 +173,7 @@ impl MiaApp {
         let formato = if crate::converter::FORMATOS.contains(&formato.as_str()) { formato } else { "PDF".into() };
         let ui_cfg = carregar_ui_config();
         let tema = Tema::de_config(&ui_cfg);
+        instalar_fontes(&cc.egui_ctx);
         aplicar_visuals(&cc.egui_ctx, &tema);
         
         // Initialize neon background lines
@@ -188,10 +253,20 @@ impl MiaApp {
             bg_time: 0.0,
             bg_lines,
             bg_grid_offset: 0.0,
+            foco_busca: false,
+            sidebar_recolhida: false,
+            tempo_pagina: 0.0,
         };
         
         app.pedir_autores();
         app.carregar_config_kindle();
+        // Atualiza em segundo plano capas geradas pela arte antiga (1x).
+        app.spawn(|tx| {
+            let refeitas = covers::migrar_capas_geradas();
+            if !refeitas.is_empty() {
+                let _ = tx.send(Msg::CapasArteAtualizada(refeitas));
+            }
+        });
         app
     }
     
@@ -1047,11 +1122,11 @@ fn aplicar_visuals(ctx: &egui::Context, tema: &Tema) {
     
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     style.text_styles = [
-        (egui::TextStyle::Heading, egui::FontId::new(28.0, egui::FontFamily::Proportional)),
+        (egui::TextStyle::Heading, fonte_display(30.0)),
         (egui::TextStyle::Body, egui::FontId::new(14.0, egui::FontFamily::Proportional)),
-        (egui::TextStyle::Monospace, egui::FontId::new(13.0, egui::FontFamily::Monospace)),
-        (egui::TextStyle::Button, egui::FontId::new(14.0, egui::FontFamily::Proportional)),
-        (egui::TextStyle::Small, egui::FontId::new(11.0, egui::FontFamily::Proportional)),
+        (egui::TextStyle::Monospace, fonte_mono(12.5)),
+        (egui::TextStyle::Button, fonte_mono(11.0)),
+        (egui::TextStyle::Small, fonte_mono(10.0)),
     ].into();
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
     style.spacing.button_padding = egui::vec2(16.0, 10.0);
@@ -1152,6 +1227,64 @@ impl MiaApp {
         // Círculo creme vazado no canto inferior direito.
         let canto = egui::pos2(rect.right() - rect.width() * 0.05, rect.bottom() + h * 0.10);
         painter.circle_stroke(canto, h * 0.30, egui::Stroke::new(1.0, cream.gamma_multiply(0.05)));
+
+        // 3b. Plano diagonal creme atravessando o canto inferior direito.
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(rect.right(), rect.top() + h * 0.56),
+                egui::pos2(rect.right(), rect.top() + h * 0.74),
+                egui::pos2(rect.left() + w * 0.36, rect.bottom()),
+                egui::pos2(rect.left() + w * 0.18, rect.bottom()),
+            ],
+            cream.gamma_multiply(0.016 + 0.008 * intensity),
+            egui::Stroke::NONE,
+        ));
+
+        // Filetes diagonais dourados (linhas de construção do cartaz).
+        let dither = cream.gamma_multiply(0.035);
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + w * 0.08, rect.bottom()),
+                egui::pos2(rect.left() + w * 0.62, rect.top()),
+            ],
+            egui::Stroke::new(1.0, dither),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + w * 0.10, rect.bottom()),
+                egui::pos2(rect.left() + w * 0.64, rect.top()),
+            ],
+            egui::Stroke::new(1.0, gold.gamma_multiply(0.028)),
+        );
+
+        // 3c. Trama de meio-tom (halftone) no canto superior esquerdo.
+        let passo = 15.0;
+        let hx0 = rect.left() + 22.0;
+        let hy0 = rect.top() + 24.0;
+        for gy in 0..9 {
+            for gx in 0..11 {
+                let dist = ((gx as f32 - 2.0).powi(2) + (gy as f32 - 1.0).powi(2)).sqrt();
+                let raio = (1.0 - (dist / 11.0)).max(0.0) * 2.1;
+                if raio > 0.35 {
+                    painter.circle_filled(
+                        egui::pos2(hx0 + gx as f32 * passo, hy0 + gy as f32 * passo),
+                        raio,
+                        accent.gamma_multiply(0.10 + 0.08 * intensity),
+                    );
+                }
+            }
+        }
+
+        // 3d. Tipografia fantasma (MIA gigante no rodapé direito).
+        let ghost = cream.gamma_multiply(0.022 + 0.010 * intensity);
+        let tam_ghost = (h * 0.58).clamp(180.0, 520.0);
+        painter.text(
+            egui::pos2(rect.right() - 12.0, rect.bottom() + 8.0),
+            egui::Align2::RIGHT_BOTTOM,
+            "MIA",
+            fonte_display(tam_ghost),
+            ghost,
+        );
 
         // 4. Faixas de luz lentas (poeira em suspensão)
         for line in &mut self.bg_lines {
@@ -1319,6 +1452,16 @@ fn vinheta(painter: &egui::Painter, rect: egui::Rect, forca: u8) {
 /// Marca "MIA" em bloco vermelho recortado, estilo cartaz construtivista.
 fn pintar_marca(ui: &mut egui::Ui, tema: &Tema, w: f32, h: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    // Sombra dura deslocada (impressão em offset).
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            rect.left_top() + egui::vec2(h * 0.10, h * 0.12),
+            rect.size(),
+        ),
+        egui::CornerRadius::same(2),
+        tema.neon_magenta.gamma_multiply(0.55),
+    );
+
     let p = ui.painter();
     let corte = h * 0.26;
 
@@ -1342,21 +1485,41 @@ fn pintar_marca(ui: &mut egui::Ui, tema: &Tema, w: f32, h: f32) -> egui::Respons
         egui::Stroke::NONE,
     ));
 
-    // Fio creme no topo (impressão).
+    // Faixa escura sutil na base do bloco (dá peso de cartaz).
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left(), rect.bottom() - h * 0.18),
+            egui::pos2(rect.right() - corte, rect.bottom() - h * 0.18),
+            egui::pos2(rect.right() - corte, rect.bottom()),
+            rect.left_bottom(),
+        ],
+        egui::Color32::from_black_alpha(34),
+        egui::Stroke::NONE,
+    ));
+
+    // Fio creme no topo (impressão) e marca dourada.
     p.rect_filled(
         egui::Rect::from_min_size(
             egui::pos2(rect.left() + 4.0, rect.top() + 3.0),
-            egui::vec2(rect.width() - 10.0, 1.5),
+            egui::vec2(rect.width() - 12.0, 1.5),
         ),
         0.0,
-        tema.creme.gamma_multiply(0.55),
+        tema.creme.gamma_multiply(0.75),
+    );
+    p.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 10.0, rect.top() + 3.0),
+            egui::vec2(6.0, 3.0),
+        ),
+        0.0,
+        tema.neon_magenta,
     );
 
     p.text(
-        egui::pos2(rect.center().x, rect.center().y + 1.0),
+        egui::pos2(rect.center().x, rect.center().y + h * 0.04),
         egui::Align2::CENTER_CENTER,
         "MIA",
-        egui::FontId::proportional(h * 0.52),
+        fonte_display(h * 1.16),
         tema.creme,
     );
 
@@ -1384,19 +1547,47 @@ fn pintar_capa_detalhes(
         egui::StrokeKind::Inside,
     );
 
-    // Cantoneiras de registro.
-    let len = 10.0;
-    let cor = tema.text_primary.gamma_multiply(0.10 + 0.45 * h);
-    let st = egui::Stroke::new(1.0, cor);
+    // Cantoneiras de registro (douradas no hover).
+    let len = 10.0 + 2.0 * h;
+    let cor = tema.text_primary
+        .lerp_to_gamma(tema.neon_magenta, h * 0.9)
+        .gamma_multiply(0.14 + 0.62 * h);
+    let st = egui::Stroke::new(1.0 + 0.4 * h, cor);
     let r = rect.shrink(5.0);
     p.line_segment([r.left_top(), egui::pos2(r.left() + len, r.top())], st);
     p.line_segment([r.left_top(), egui::pos2(r.left(), r.top() + len)], st);
     p.line_segment([r.right_bottom(), egui::pos2(r.right() - len, r.bottom())], st);
     p.line_segment([r.right_bottom(), egui::pos2(r.right(), r.bottom() - len)], st);
+    p.line_segment([r.right_top(), egui::pos2(r.right() - len, r.top())], st);
+    p.line_segment([r.right_top(), egui::pos2(r.right(), r.top() + len)], st);
+    p.line_segment([r.left_bottom(), egui::pos2(r.left() + len, r.bottom())], st);
+    p.line_segment([r.left_bottom(), egui::pos2(r.left(), r.bottom() - len)], st);
 
     if h <= 0.01 {
         return;
     }
+
+    // Spotlight suave sob o cursor (luz de leitura).
+    if let Some(ptr) = ui.ctx().pointer_hover_pos() {
+        if rect.contains(ptr) {
+            let raio = rect.width() * 0.62;
+            for (i, f) in [1.0f32, 0.66, 0.36].iter().enumerate() {
+                p.circle_filled(
+                    ptr,
+                    raio * f,
+                    tema.neon_magenta.gamma_multiply(h * (0.045 + i as f32 * 0.03)),
+                );
+            }
+        }
+    }
+
+    // Moldura dourada interna que acende no hover.
+    p.rect_stroke(
+        rect.shrink(2.0),
+        1.0,
+        egui::Stroke::new(1.0 + 0.6 * h, tema.neon_magenta.gamma_multiply(0.55 * h)),
+        egui::StrokeKind::Inside,
+    );
 
     // Brilho diagonal correndo pela capa.
     let ciclo = (t * 0.5) % 1.0;
@@ -1405,8 +1596,8 @@ fn pintar_capa_detalhes(
         &p,
         rect,
         x,
-        rect.width() * 0.38,
-        tema.text_primary.gamma_multiply(0.20 * h),
+        rect.width() * (0.34 + 0.12 * h),
+        tema.text_primary.gamma_multiply((0.16 + 0.22 * h) * h.max(0.25)),
         0.22,
     );
 
@@ -1431,18 +1622,18 @@ fn pintar_capa_detalhes(
         autor.to_string()
     };
     p.text(
-        egui::pos2(rect.left() + 8.0, rect.bottom() - 7.0),
+        egui::pos2(rect.left() + 9.0, rect.bottom() - 8.0),
         egui::Align2::LEFT_BOTTOM,
         autor_curto,
-        egui::FontId::proportional(9.0),
-        tema.text_primary.gamma_multiply(h),
+        fonte_mono(8.5),
+        tema.creme.gamma_multiply(h),
     );
     p.text(
-        egui::pos2(rect.right() - 8.0, rect.bottom() - 7.0),
+        egui::pos2(rect.right() - 9.0, rect.bottom() - 8.0),
         egui::Align2::RIGHT_BOTTOM,
         ano,
-        egui::FontId::proportional(9.0),
-        tema.text_primary.gamma_multiply(0.75 * h),
+        fonte_mono(8.5),
+        tema.neon_magenta.gamma_multiply(0.95 * h),
     );
 }
 
@@ -1623,57 +1814,97 @@ fn linha_nav(
     titulo: &str,
     ativo: bool,
     tema: &Tema,
+    compacto: bool,
 ) -> egui::Response {
     let largura = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(largura, 42.0), egui::Sense::click());
+    let altura = 40.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(largura, altura), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
+    let corte = if compacto { 6.0 } else { 10.0 };
 
     if ativo {
-        p.rect_filled(rect, egui::CornerRadius::same(9), tema.neon_cyan);
-        p.rect_stroke(
-            rect.expand(2.0),
-            egui::CornerRadius::same(11),
-            egui::Stroke::new(1.0, tema.neon_cyan.gamma_multiply(0.22)),
-            egui::StrokeKind::Outside,
+        // Bloco vermelho com canto inferior direito chanfrado (assinatura construtivista).
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                rect.left_top(),
+                rect.right_top(),
+                rect.right_bottom() - egui::vec2(0.0, corte),
+                egui::pos2(rect.right() - corte, rect.bottom()),
+                rect.left_bottom(),
+            ],
+            tema.neon_cyan,
+            egui::Stroke::NONE,
+        ));
+        // Fio dourado de topo.
+        p.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 3.0, rect.top() + 2.0),
+                egui::vec2(rect.width() - 10.0, 1.5),
+            ),
+            0.0,
+            tema.neon_magenta.gamma_multiply(0.85),
         );
+        // Marcador creme à esquerda.
         p.rect_filled(
             egui::Rect::from_min_size(
                 egui::pos2(rect.left() + 1.0, rect.top() + 9.0),
-                egui::vec2(3.0, rect.height() - 18.0),
+                egui::vec2(3.0, altura - 18.0),
             ),
-            2.0,
+            1.0,
             tema.creme,
         );
     } else if resp.hovered() {
         p.rect_filled(
             rect,
-            egui::CornerRadius::same(9),
-            tema.bg_glass.gamma_multiply(0.55),
+            egui::CornerRadius::same(4),
+            tema.bg_glass.gamma_multiply(0.65),
+        );
+        p.rect_stroke(
+            rect,
+            egui::CornerRadius::same(4),
+            egui::Stroke::new(1.0, tema.neon_magenta.gamma_multiply(0.35)),
+            egui::StrokeKind::Inside,
         );
         p.rect_filled(
             egui::Rect::from_min_size(
                 egui::pos2(rect.left() + 1.0, rect.top() + 9.0),
-                egui::vec2(2.0, rect.height() - 18.0),
+                egui::vec2(2.0, altura - 18.0),
             ),
             1.0,
-            tema.neon_cyan.gamma_multiply(0.55),
+            tema.neon_magenta.gamma_multiply(0.8),
         );
     }
 
-    let cor = if ativo { tema.creme } else { tema.text_secondary };
+    let cor = if ativo { tema.creme } else if resp.hovered() { tema.text_primary } else { tema.text_secondary };
+    let centro_icone = if compacto {
+        rect.center().x
+    } else {
+        rect.left() + 22.0
+    };
     let ir = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 22.0, rect.center().y),
-        egui::vec2(15.0, 15.0),
+        egui::pos2(centro_icone, rect.center().y),
+        egui::vec2(16.0, 16.0),
     );
     pintar_icone(p, ir, icone, cor);
-    p.text(
-        egui::pos2(rect.left() + 40.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        titulo,
-        egui::FontId::proportional(13.5),
-        cor,
-    );
+    if !compacto {
+        p.text(
+            egui::pos2(rect.left() + 42.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            titulo,
+            fonte_mono(11.0),
+            cor,
+        );
+        if ativo {
+            p.text(
+                egui::pos2(rect.right() - 12.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "›",
+                fonte_mono(14.0),
+                tema.neon_magenta,
+            );
+        }
+    }
 
     resp
 }
@@ -1683,56 +1914,142 @@ fn linha_acao(
     icone: Icone,
     titulo: &str,
     tema: &Tema,
+    compacto: bool,
 ) -> egui::Response {
     let largura = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(largura, 36.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(largura, 34.0), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
 
     p.rect_filled(
         rect,
-        egui::CornerRadius::same(8),
+        egui::CornerRadius::same(4),
         if resp.hovered() {
-            tema.bg_glass.gamma_multiply(0.55)
+            tema.bg_glass.gamma_multiply(0.7)
         } else {
-            egui::Color32::TRANSPARENT
+            egui::Color32::from_black_alpha(40)
         },
     );
     p.rect_stroke(
         rect,
-        egui::CornerRadius::same(8),
-        egui::Stroke::new(1.0, tema.text_primary.gamma_multiply(0.08)),
+        egui::CornerRadius::same(4),
+        egui::Stroke::new(
+            1.0,
+            if resp.hovered() {
+                tema.neon_magenta.gamma_multiply(0.55)
+            } else {
+                tema.text_primary.gamma_multiply(0.09)
+            },
+        ),
         egui::StrokeKind::Inside,
     );
     if resp.hovered() {
         p.rect_filled(
             egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 1.0, rect.top() + 8.0),
-                egui::vec2(2.0, rect.height() - 16.0),
+                egui::pos2(rect.left() + 1.0, rect.top() + 7.0),
+                egui::vec2(2.0, rect.height() - 14.0),
             ),
             1.0,
-            tema.neon_cyan.gamma_multiply(0.7),
+            tema.neon_magenta,
         );
     }
 
+    let centro_icone = if compacto {
+        rect.center().x
+    } else {
+        rect.left() + 20.0
+    };
     let ir = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 20.0, rect.center().y),
+        egui::pos2(centro_icone, rect.center().y),
         egui::vec2(14.0, 14.0),
     );
-    pintar_icone(p, ir, icone, tema.text_secondary);
-    p.text(
-        egui::pos2(rect.left() + 38.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        titulo,
-        egui::FontId::proportional(12.5),
-        tema.text_secondary,
-    );
+    let cor_icone = if resp.hovered() { tema.neon_magenta } else { tema.text_secondary };
+    pintar_icone(p, ir, icone, cor_icone);
+    if !compacto {
+        p.text(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            titulo,
+            fonte_mono(10.5),
+            if resp.hovered() { tema.text_primary } else { tema.text_secondary },
+        );
+    }
 
-    resp
+    if compacto {
+        resp.on_hover_text(titulo.to_string())
+    } else {
+        resp
+    }
+}
+
+/// Chip de filtro ativo (retângulo chanfrado com × clicável).
+fn chip_remover(ui: &mut egui::Ui, rotulo: &str, tema: &Tema) -> bool {
+    let fonte = fonte_mono(9.0);
+    let galeria = ui.painter().layout_no_wrap(rotulo.to_string(), fonte.clone(), tema.creme);
+    let w = galeria.size().x + 30.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    let corte = 5.0;
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            rect.left_top(),
+            rect.right_top(),
+            egui::pos2(rect.right(), rect.bottom() - corte),
+            egui::pos2(rect.right() - corte, rect.bottom()),
+            rect.left_bottom(),
+        ],
+        if resp.hovered() {
+            tema.neon_cyan.gamma_multiply(0.85)
+        } else {
+            tema.neon_cyan.gamma_multiply(0.55)
+        },
+        egui::Stroke::NONE,
+    ));
+    p.rect_filled(
+        egui::Rect::from_min_size(egui::pos2(rect.left(), rect.top()), egui::vec2(rect.width(), 1.5)),
+        0.0,
+        tema.neon_magenta.gamma_multiply(0.9),
+    );
+    p.galley(egui::pos2(rect.left() + 9.0, rect.center().y - 6.0), galeria, tema.creme);
+    p.text(
+        egui::pos2(rect.right() - 9.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        "×",
+        fonte_mono(11.0),
+        tema.creme.gamma_multiply(0.85),
+    );
+    resp.clicked()
 }
 
 // ------------------------------------------------------------------ UI COMPONENTS
 impl MiaApp {
+    /// Botão de dobrar/desdobrar a barra lateral.
+    fn botao_lateral(&self, ui: &mut egui::Ui, glifo: &str) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 22.0), egui::Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let p = ui.painter();
+        p.rect_filled(
+            rect,
+            3.0,
+            if resp.hovered() { self.tema.neon_cyan } else { self.tema.bg_elevated },
+        );
+        p.rect_stroke(
+            rect,
+            3.0,
+            egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.15)),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glifo,
+            fonte_mono(11.0),
+            if resp.hovered() { self.tema.creme } else { self.tema.text_secondary },
+        );
+        resp
+    }
+
     /// Vinheta pintada por cima de tudo (profundidade de filme).
     fn overlay_atmosfera(&self, ctx: &egui::Context) {
         let rect = ctx.viewport_rect();
@@ -1747,32 +2064,39 @@ impl MiaApp {
     fn neon_card_frame(&self, hover: f32, selected: bool) -> egui::Frame {
         let h = hover.clamp(0.0, 1.0);
         let mut frame = egui::Frame::NONE
-            .fill(self.tema.bg_elevated.lerp_to_gamma(self.tema.bg_glass, 0.45 * h))
-            .corner_radius(egui::CornerRadius::same(13))
+            .fill(self.tema.bg_elevated.lerp_to_gamma(self.tema.bg_glass, 0.55 * h))
+            .corner_radius(egui::CornerRadius::same(10))
             // Padding interno real: a capa fica dentro da moldura (não cobre
             // os cantos arredondados nem vaza para fora do contorno).
             .inner_margin(egui::Margin::same(6))
             .shadow(egui::epaint::Shadow {
-                color: self.tema.neon_cyan.gamma_multiply(0.04 + 0.18 * h),
-                offset: [0, (3.0 + 7.0 * h) as i8],
-                blur: (14.0 + 22.0 * h) as u8,
+                color: self
+                    .tema
+                    .neon_cyan
+                    .lerp_to_gamma(self.tema.neon_magenta, h * 0.55)
+                    .gamma_multiply(0.05 + 0.20 * h),
+                offset: [0, (3.0 + 8.0 * h) as i8],
+                blur: (12.0 + 22.0 * h) as u8,
                 spread: 0,
             });
 
         if h > 0.01 {
             frame = frame.stroke(egui::Stroke::new(
-                1.0 + h,
-                self.tema.neon_cyan.gamma_multiply(0.25 + 0.5 * h),
+                1.0 + 0.8 * h,
+                self.tema
+                    .text_primary
+                    .lerp_to_gamma(self.tema.neon_magenta, h * 0.75)
+                    .gamma_multiply(0.10 + 0.55 * h),
             ));
         } else if selected {
             frame = frame.stroke(egui::Stroke::new(
                 1.0,
-                self.tema.neon_magenta.gamma_multiply(0.5),
+                self.tema.neon_magenta.gamma_multiply(0.6),
             ));
         } else {
             frame = frame.stroke(egui::Stroke::new(
                 1.0,
-                self.tema.text_primary.gamma_multiply(0.05),
+                self.tema.text_primary.gamma_multiply(0.07),
             ));
         }
         frame
@@ -1780,23 +2104,93 @@ impl MiaApp {
     
     fn neon_button(&self, text: &str, primary: bool, small: bool) -> egui::Button<'_> {
         let btn = egui::Button::new(
-            egui::RichText::new(text)
-                .size(if small { 12.0 } else { 13.0 })
+            egui::RichText::new(text.to_uppercase())
+                .font(fonte_mono(if small { 9.5 } else { 10.5 }))
                 .strong()
-                .color(if primary { self.tema.bg_deep } else { self.tema.text_primary })
+                .color(if primary { self.tema.creme } else { self.tema.text_primary })
         )
-        .corner_radius(egui::CornerRadius::same(8))
-        .min_size(egui::vec2(if small { 80.0 } else { 100.0 }, if small { 32.0 } else { 38.0 }));
+        .corner_radius(egui::CornerRadius::same(4))
+        .min_size(egui::vec2(if small { 78.0 } else { 100.0 }, if small { 30.0 } else { 36.0 }));
         
         if primary {
             btn.fill(self.tema.neon_cyan)
-                .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan))
+                .stroke(egui::Stroke::new(1.0, self.tema.creme.gamma_multiply(0.35)))
         } else {
-            btn.fill(egui::Color32::TRANSPARENT)
-                .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.4)))
+            btn.fill(egui::Color32::from_black_alpha(60))
+                .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.22)))
         }
     }
     
+    /// Cabeçalho de modal em estilo cartaz: bloco vermelho chanfrado, título
+    /// em display, subtítulo monoespaçado e filete dourado. Retorna `true` se
+    /// o botão de fechar foi clicado.
+    fn cabecalho_modal(&self, ui: &mut egui::Ui, titulo: &str, subtitulo: &str) -> bool {
+        let largura = ui.available_width().max(240.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(largura, 44.0), egui::Sense::hover());
+        let x_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+            egui::vec2(22.0, 22.0),
+        );
+        let resp_x = ui
+            .interact(x_rect, ui.make_persistent_id(("fechar_modal", titulo)), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let p = ui.painter();
+        p.rect_filled(rect, 0.0, self.tema.bg_deep);
+        // Cunha vermelha chanfrada à esquerda.
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                rect.left_top(),
+                egui::pos2(rect.left() + 18.0, rect.top()),
+                egui::pos2(rect.left() + 8.0, rect.bottom()),
+                rect.left_bottom(),
+            ],
+            self.tema.neon_cyan,
+            egui::Stroke::NONE,
+        ));
+        p.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.bottom() - 2.0),
+                egui::vec2(rect.width(), 2.0),
+            ),
+            0.0,
+            self.tema.neon_magenta,
+        );
+        p.text(
+            egui::pos2(rect.left() + 24.0, rect.top() + 6.0),
+            egui::Align2::LEFT_TOP,
+            titulo,
+            fonte_display(22.0),
+            self.tema.creme,
+        );
+        p.text(
+            egui::pos2(rect.left() + 25.0, rect.bottom() - 12.0),
+            egui::Align2::LEFT_BOTTOM,
+            subtitulo,
+            fonte_mono(7.0),
+            self.tema.neon_magenta,
+        );
+        if resp_x.hovered() {
+            p.rect_filled(x_rect, 2.0, self.tema.neon_cyan);
+        }
+        p.text(
+            x_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "×",
+            fonte_mono(13.0),
+            if resp_x.hovered() { self.tema.creme } else { self.tema.text_secondary },
+        );
+        // Estrela dourada no canto direito.
+        p.text(
+            egui::pos2(rect.right() - 32.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "★",
+            fonte_mono(11.0),
+            self.tema.neon_magenta,
+        );
+        ui.add_space(10.0);
+        resp_x.clicked()
+    }
+
     fn card_ui(&mut self, ui: &mut egui::Ui, idx: usize, card_w: f32) {
         let obra = match self.obras.get(idx) { Some(o) => o.clone(), None => return };
         self.pedir_capa(&obra);
@@ -1812,6 +2206,16 @@ impl MiaApp {
         let bar_h = if tem_kindle { 44.0 } else { 0.0 };
         let card_h = capa_h + bar_h + pad * 2.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
+        // Entrada em cascata (stagger): cada card sobe suavemente na página.
+        let idx_pagina = idx % POR_PAGINA;
+        let atraso = idx_pagina as f32 * 0.028;
+        let prog = (((self.tempo_pagina as f32) - atraso) / 0.30).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - prog).powi(3);
+        let desloc = (1.0 - ease) * 18.0;
+        if prog < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let rect = rect.translate(egui::vec2(0.0, desloc));
         // Hover do card inteiro: o `resp` sozinho só detecta a moldura, porque
         // a capa é um widget filho (Sense::click) e fica por cima no hit-test.
         let hovered = ui.rect_contains_pointer(rect);
@@ -1847,43 +2251,75 @@ impl MiaApp {
                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                 ui.painter().image(tex.id(), capa_rect, uv, egui::Color32::WHITE);
             } else {
-                // Enquanto a capa é gerada: título no centro, autor/ano nos cantos
-                ui.painter().rect_filled(capa_rect, 0.0, self.tema.bg_base);
-                let titulo_curto = if obra.titulo.chars().count() > 46 {
-                    format!("{}…", obra.titulo.chars().take(43).collect::<String>())
-                } else {
-                    obra.titulo.clone()
-                };
-                ui.painter().text(
-                    capa_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    &titulo_curto,
-                    egui::FontId::proportional((card_w * 0.055).clamp(11.0, 18.0)),
-                    self.tema.text_primary,
+                // Skeleton construtivista enquanto a capa é gerada.
+                let p = ui.painter().with_clip_rect(capa_rect);
+                p.rect_filled(capa_rect, 0.0, self.tema.bg_deep);
+                let pulso = (self.bg_time as f32 * 2.6).sin() * 0.5 + 0.5;
+                p.rect_stroke(
+                    capa_rect.shrink(8.0),
+                    1.0,
+                    egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.08)),
+                    egui::StrokeKind::Inside,
                 );
-                ui.painter().text(
-                    egui::pos2(capa_rect.left() + 10.0, capa_rect.bottom() - 10.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    &obra.autor,
-                    egui::FontId::proportional(10.0),
-                    self.tema.text_secondary,
+                // Faixa diagonal vermelha no topo.
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        capa_rect.left_top(),
+                        egui::pos2(capa_rect.right(), capa_rect.top()),
+                        egui::pos2(capa_rect.right(), capa_rect.top() + capa_rect.height() * 0.075),
+                        egui::pos2(capa_rect.left(), capa_rect.top() + capa_rect.height() * 0.16),
+                    ],
+                    self.tema.neon_cyan.gamma_multiply(0.22 + 0.10 * pulso),
+                    egui::Stroke::NONE,
+                ));
+                p.text(
+                    egui::pos2(capa_rect.center().x, capa_rect.top() + 14.0),
+                    egui::Align2::CENTER_TOP,
+                    "GERANDO CAPA",
+                    fonte_mono(7.5),
+                    self.tema.text_muted.gamma_multiply(0.65 + 0.35 * pulso),
                 );
-                ui.painter().text(
-                    egui::pos2(capa_rect.right() - 10.0, capa_rect.bottom() - 10.0),
-                    egui::Align2::RIGHT_BOTTOM,
-                    &obra.ano,
-                    egui::FontId::proportional(10.0),
-                    self.tema.text_secondary,
-                );
-                if self.capas_pedidas.contains(&chave) {
-                    ui.painter().text(
-                        egui::pos2(capa_rect.center().x, capa_rect.top() + 12.0),
-                        egui::Align2::CENTER_TOP,
-                        "gerando capa…",
-                        egui::FontId::proportional(9.0),
-                        self.tema.text_dim,
+                // Barras de título.
+                let seed = obra.titulo.bytes().fold(0u32, |a, b| a.wrapping_add(b as u32));
+                let largura_max = capa_rect.width() * 0.78;
+                let alt_bar = (capa_rect.height() * 0.045).clamp(6.0, 12.0);
+                for i in 0..3u32 {
+                    let frac = 0.92 - ((seed.wrapping_mul(i + 7) % 34) as f32 / 100.0);
+                    let w = largura_max * frac.max(0.46);
+                    let y = capa_rect.center().y - 18.0 + i as f32 * (capa_rect.height() * 0.072);
+                    let bar = egui::Rect::from_center_size(
+                        egui::pos2(capa_rect.center().x, y),
+                        egui::vec2(w, alt_bar),
                     );
+                    p.rect_filled(bar, 2.0, self.tema.text_primary.gamma_multiply(0.07 + 0.055 * pulso));
                 }
+                // Varredura de luz.
+                let x = capa_rect.left() + pulso * capa_rect.width() * 1.4 - capa_rect.width() * 0.2;
+                feixe_diagonal(
+                    &p,
+                    capa_rect,
+                    x,
+                    capa_rect.width() * 0.30,
+                    self.tema.text_primary.gamma_multiply(0.05 + 0.05 * pulso),
+                    0.20,
+                );
+                // Barras de autor e ano.
+                let autor_bar = egui::Rect::from_min_size(
+                    egui::pos2(capa_rect.left() + 12.0, capa_rect.bottom() - 20.0),
+                    egui::vec2(capa_rect.width() * 0.32, 5.0),
+                );
+                p.rect_filled(autor_bar, 2.0, self.tema.text_primary.gamma_multiply(0.10));
+                let ano_bar = egui::Rect::from_min_size(
+                    egui::pos2(capa_rect.right() - 12.0 - capa_rect.width() * 0.16, capa_rect.bottom() - 20.0),
+                    egui::vec2(capa_rect.width() * 0.16, 5.0),
+                );
+                p.rect_filled(ano_bar, 2.0, self.tema.neon_magenta.gamma_multiply(0.22));
+                // Emblema pulsante.
+                p.circle_stroke(
+                    egui::pos2(capa_rect.center().x, capa_rect.bottom() - 58.0),
+                    14.0,
+                    egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.35 + 0.25 * pulso)),
+                );
             }
 
             // Moldura de impressão, cantoneiras e brilho de hover sobre a capa.
@@ -1919,19 +2355,47 @@ impl MiaApp {
                 });
             }
 
-            // Badge do formato atual (canto superior direito)
-            let badge_rect = egui::Rect::from_min_size(
-                capa_rect.right_top() + egui::vec2(-12.0, 12.0) - egui::vec2(56.0, 0.0),
-                egui::vec2(56.0, 24.0),
-            );
-            ui.painter().rect_filled(badge_rect, 8.0, self.tema.neon_cyan.gamma_multiply(0.9));
-            ui.painter().text(
-                badge_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                &fmt_atual,
-                egui::FontId::new(9.0, egui::FontFamily::Proportional),
-                self.tema.bg_deep,
-            );
+            // Selo de formato (canto superior direito) — etiqueta chanfrada.
+            {
+                let p = ui.painter();
+                let selo_w = 44.0;
+                let selo_h = 19.0;
+                let selo = egui::Rect::from_min_size(
+                    capa_rect.right_top() + egui::vec2(-selo_w - 8.0, 8.0),
+                    egui::vec2(selo_w, selo_h),
+                );
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        selo.left_top(),
+                        selo.right_top(),
+                        selo.right_bottom() - egui::vec2(0.0, 5.0),
+                        egui::pos2(selo.right() - 5.0, selo.bottom()),
+                        selo.left_bottom(),
+                    ],
+                    egui::Color32::from_rgba_unmultiplied(10, 10, 10, 228),
+                    egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.85 + 0.15 * h)),
+                ));
+                p.rect_filled(
+                    egui::Rect::from_min_size(selo.left_top(), egui::vec2(4.0, selo_h)),
+                    0.0,
+                    self.tema.neon_cyan,
+                );
+                p.text(
+                    egui::pos2(selo.center().x + 2.0, selo.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    &fmt_atual,
+                    fonte_mono(8.5),
+                    self.tema.creme,
+                );
+            }
+            // Selo dourado de "no acervo" para obras já baixadas.
+            if obra.caminho_local.is_some() {
+                let p = ui.painter();
+                let c = capa_rect.left_top() + egui::vec2(17.0, 17.0);
+                p.circle_filled(c, 8.5, self.tema.neon_magenta);
+                p.circle_stroke(c, 10.5, egui::Stroke::new(1.0, self.tema.creme.gamma_multiply(0.55)));
+                p.text(c, egui::Align2::CENTER_CENTER, "✓", fonte_mono(9.0), self.tema.bg_deep);
+            }
 
             if capa_resp.clicked() {
                 let existe = paths::caminho_obra(&obra.autor, &obra.ano, &obra.titulo, &fmt_atual).exists();
@@ -1944,14 +2408,15 @@ impl MiaApp {
                     egui::vec2(inner_w, bar_h),
                     egui::Sense::hover(),
                 );
-                ui.painter().rect_filled(bar_rect, 0.0, self.tema.bg_base);
-                ui.painter().hline(
+                let p = ui.painter();
+                p.rect_filled(bar_rect, 0.0, self.tema.bg_deep);
+                p.hline(
                     bar_rect.left()..=bar_rect.right(),
                     bar_rect.top(),
-                    egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.22)),
+                    egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.42)),
                 );
 
-                let btn_k = bar_rect.shrink2(egui::vec2(8.0, 6.0));
+                let btn_k = bar_rect.shrink2(egui::vec2(6.0, 6.0));
                 let resp_k = ui
                     .interact(
                         btn_k,
@@ -1963,43 +2428,43 @@ impl MiaApp {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let p = ui.painter();
-                let fundo = if resp_k.hovered() {
-                    egui::Color32::from_rgb(0x2A, 0x3B, 0x52)
-                } else {
-                    egui::Color32::from_rgb(0x1B, 0x24, 0x31)
-                };
-                p.rect_filled(btn_k, 6.0, fundo);
+                let hover = resp_k.hovered();
+                let fundo = if hover { self.tema.neon_cyan } else { self.tema.bg_elevated };
+                p.rect_filled(btn_k, 3.0, fundo);
                 p.rect_stroke(
                     btn_k,
-                    6.0,
-                    egui::Stroke::new(1.0, egui::Color32::from_rgb(0x4A, 0x5A, 0x74)),
+                    3.0,
+                    egui::Stroke::new(
+                        1.0,
+                        if hover {
+                            self.tema.creme.gamma_multiply(0.5)
+                        } else {
+                            self.tema.neon_magenta.gamma_multiply(0.55)
+                        },
+                    ),
                     egui::StrokeKind::Inside,
                 );
                 // Ícone de leitor Kindle
                 let dev = egui::Rect::from_center_size(
-                    egui::pos2(btn_k.left() + 20.0, btn_k.center().y),
-                    egui::vec2(15.0, 21.0),
+                    egui::pos2(btn_k.left() + 16.0, btn_k.center().y),
+                    egui::vec2(11.0, 16.0),
                 );
-                p.rect_filled(dev, 2.5, egui::Color32::from_rgb(0xE6, 0xE6, 0xE6));
-                p.rect_filled(
-                    dev.shrink2(egui::vec2(2.0, 3.5)),
-                    1.0,
-                    egui::Color32::from_rgb(0x9A, 0x9A, 0xA5),
-                );
-                // Wordmark "kindle"
+                p.rect_filled(dev, 1.5, if hover { self.tema.creme } else { self.tema.neon_magenta });
+                p.rect_filled(dev.shrink2(egui::vec2(1.6, 2.6)), 0.5, self.tema.bg_deep);
+                // Wordmark
                 p.text(
-                    egui::pos2(btn_k.left() + 34.0, btn_k.center().y),
+                    egui::pos2(btn_k.left() + 27.0, btn_k.center().y),
                     egui::Align2::LEFT_CENTER,
-                    "kindle",
-                    egui::FontId::new(15.0, egui::FontFamily::Proportional),
-                    egui::Color32::from_rgb(0xE8, 0xEA, 0xED),
+                    "KINDLE",
+                    fonte_display(14.0),
+                    self.tema.creme,
                 );
                 p.text(
-                    egui::pos2(btn_k.right() - 10.0, btn_k.center().y),
+                    egui::pos2(btn_k.right() - 7.0, btn_k.center().y),
                     egui::Align2::RIGHT_CENTER,
-                    "enviar →",
-                    egui::FontId::proportional(9.5),
-                    egui::Color32::from_rgb(0xFF, 0xB8, 0x00),
+                    "→",
+                    fonte_mono(10.0),
+                    if hover { self.tema.creme } else { self.tema.neon_magenta },
                 );
                 if resp_k.clicked() {
                     acao = Some(AcaoCard::Kindle);
@@ -2045,35 +2510,34 @@ impl MiaApp {
         // Error modal
         if let Some(msg) = self.janela_erro.clone() {
             let mut open = true;
-            egui::Window::new("⚠")
+            egui::Window::new(" ")
                 .open(&mut open)
+                .title_bar(false)
                 .resizable(false)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .frame(egui::Frame::NONE
                     .fill(self.tema.bg_elevated)
-                    .corner_radius(egui::CornerRadius::same(16))
-                    .stroke(egui::Stroke::new(1.5, self.tema.neon_magenta))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.75)))
                     .shadow(egui::epaint::Shadow {
-                        color: self.tema.neon_magenta.gamma_multiply(0.2),
-                        offset: [0, 12],
+                        color: egui::Color32::from_black_alpha(150),
+                        offset: [8, 12],
                         blur: 40,
                         spread: 0,
                     })
-                    .inner_margin(egui::Margin::same(28))
+                    .inner_margin(egui::Margin::same(12))
                 )
                 .show(ctx, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new("⚠").size(40.0).color(self.tema.neon_magenta));
-                        ui.add_space(12.0);
-                        ui.label(egui::RichText::new(&msg).size(14.0).color(self.tema.text_primary));
-                        ui.add_space(20.0);
-                        ui.separator();
-                        ui.add_space(16.0);
+                    ui.set_min_width(400.0);
+                    if self.cabecalho_modal(ui, "ERRO", "OPERAÇÃO INTERROMPIDA") { self.janela_erro = None; }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(&msg).font(fonte_mono(10.5)).color(self.tema.text_primary));
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(
                             self.neon_button("OK", true, false)
-                                .min_size(egui::vec2(120.0, 40.0))
+                                .min_size(egui::vec2(120.0, 36.0))
                         ).clicked() {
                             self.janela_erro = None;
                         }
@@ -2085,35 +2549,34 @@ impl MiaApp {
         // Success modal
         if let Some(msg) = self.janela_ok.clone() {
             let mut open = true;
-            egui::Window::new("✅")
+            egui::Window::new(" ")
                 .open(&mut open)
+                .title_bar(false)
                 .resizable(false)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .frame(egui::Frame::NONE
                     .fill(self.tema.bg_elevated)
-                    .corner_radius(egui::CornerRadius::same(16))
-                    .stroke(egui::Stroke::new(1.5, self.tema.neon_green))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .stroke(egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.85)))
                     .shadow(egui::epaint::Shadow {
-                        color: self.tema.neon_green.gamma_multiply(0.2),
-                        offset: [0, 12],
+                        color: egui::Color32::from_black_alpha(150),
+                        offset: [8, 12],
                         blur: 40,
                         spread: 0,
                     })
-                    .inner_margin(egui::Margin::same(28))
+                    .inner_margin(egui::Margin::same(12))
                 )
                 .show(ctx, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new("✅").size(40.0).color(self.tema.neon_green));
-                        ui.add_space(12.0);
-                        ui.label(egui::RichText::new(&msg).size(14.0).color(self.tema.text_primary));
-                        ui.add_space(20.0);
-                        ui.separator();
-                        ui.add_space(16.0);
+                    ui.set_min_width(400.0);
+                    if self.cabecalho_modal(ui, "CONCLUÍDO", "OPERAÇÃO FINALIZADA") { self.janela_ok = None; }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(&msg).font(fonte_mono(10.5)).color(self.tema.text_primary));
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(
                             self.neon_button("OK", true, false)
-                                .min_size(egui::vec2(120.0, 40.0))
+                                .min_size(egui::vec2(120.0, 36.0))
                         ).clicked() {
                             self.janela_ok = None;
                         }
@@ -2124,26 +2587,28 @@ impl MiaApp {
 
         // Atualização
         if self.janela_update && self.update_disponivel.is_some() {
-            let mut open = true;
-            egui::Window::new("🔄  Atualização")
-                .open(&mut open)
+            egui::Window::new("Atualização")
+                .title_bar(false)
                 .resizable(false)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .frame(egui::Frame::NONE
                     .fill(self.tema.bg_elevated)
-                    .corner_radius(egui::CornerRadius::same(16))
-                    .stroke(egui::Stroke::new(1.5, self.tema.neon_cyan))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .stroke(egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.8)))
                     .shadow(egui::epaint::Shadow {
-                        color: self.tema.neon_cyan.gamma_multiply(0.2),
-                        offset: [0, 12],
+                        color: egui::Color32::from_black_alpha(150),
+                        offset: [8, 12],
                         blur: 40,
                         spread: 0,
                     })
-                    .inner_margin(egui::Margin::same(24))
+                    .inner_margin(egui::Margin::same(16))
                 )
                 .show(ctx, |ui| {
                     ui.vertical(|ui| {
+                        if self.cabecalho_modal(ui, "ATUALIZAÇÃO", "NOVA VERSÃO DISPONÍVEL") {
+                            self.janela_update = false;
+                        }
                         self.ui_atualizacao(ui);
                         ui.add_space(10.0);
                         if ui.add(self.neon_button("Fechar", false, false)).clicked() {
@@ -2151,92 +2616,92 @@ impl MiaApp {
                         }
                     });
                 });
-            if !open { self.janela_update = false; }
         }
         
         // Confirmation modal
         if let Some((texto, acao)) = self.janela_confirmar.take() {
-            let mut open = true;
             let mut confirmado = false;
             let mut cancelado = false;
             egui::Window::new("Confirmar")
-                .open(&mut open)
+                .title_bar(false)
                 .resizable(false)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .frame(egui::Frame::NONE
                     .fill(self.tema.bg_elevated)
-                    .corner_radius(egui::CornerRadius::same(16))
-                    .stroke(egui::Stroke::new(1.5, self.tema.neon_amber))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .stroke(egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.8)))
                     .shadow(egui::epaint::Shadow {
-                        color: self.tema.neon_amber.gamma_multiply(0.2),
-                        offset: [0, 12],
+                        color: egui::Color32::from_black_alpha(150),
+                        offset: [8, 12],
                         blur: 40,
                         spread: 0,
                     })
-                    .inner_margin(egui::Margin::same(28))
+                    .inner_margin(egui::Margin::same(16))
                 )
                 .show(ctx, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(&texto).size(14.0).color(self.tema.text_primary));
-                        ui.add_space(20.0);
-                        ui.separator();
-                        ui.add_space(16.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(
-                                    self.neon_button("Cancelar", false, false)
-                                ).clicked() {
-                                    cancelado = true;
-                                }
-                                ui.add_space(12.0);
-                                if ui.add(
-                                    self.neon_button("Confirmar", true, false)
-                                ).clicked() {
-                                    confirmado = true;
-                                }
-                            });
-                        });
+                    ui.set_min_width(400.0);
+                    if self.cabecalho_modal(ui, "CONFIRMAR", "AÇÃO REQUER CONFIRMAÇÃO") {
+                        cancelado = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(&texto).font(fonte_mono(10.5)).color(self.tema.text_primary));
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(self.neon_button("Cancelar", false, false)).clicked() {
+                            cancelado = true;
+                        }
+                        ui.add_space(10.0);
+                        if ui.add(self.neon_button("Confirmar", true, false)).clicked() {
+                            confirmado = true;
+                        }
                     });
                 });
             if confirmado {
                 acao(self);
-            } else if open && !cancelado {
+            } else if !cancelado {
                 self.janela_confirmar = Some((texto, acao));
             }
         }
         
         // Kindle config
         if self.janela_kindle {
-            let mut open = true;
-            egui::Window::new("📧  Kindle")
-                .open(&mut open)
+            egui::Window::new("Kindle")
+                .title_bar(false)
                 .resizable(false)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .frame(egui::Frame::NONE
                     .fill(self.tema.bg_elevated)
-                    .corner_radius(egui::CornerRadius::same(16))
-                    .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.5)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .stroke(egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.8)))
                     .shadow(egui::epaint::Shadow {
-                        color: self.tema.neon_cyan.gamma_multiply(0.15),
-                        offset: [0, 12],
+                        color: egui::Color32::from_black_alpha(150),
+                        offset: [8, 12],
                         blur: 40,
                         spread: 0,
                     })
-                    .inner_margin(egui::Margin::same(28))
+                    .inner_margin(egui::Margin::same(16))
                 )
                 .show(ctx, |ui| {
+                    ui.set_min_width(460.0);
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("ENVIAR PARA KINDLE").size(20.0).strong().color(self.tema.neon_cyan));
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(
-                            "1) Amazon > Conteúdo e dispositivos > Preferências > Documentos pessoais
-                             Adicione seu e-mail @kindle.com e autorize seu e-mail de envio.
-                             2) Use SENHA DE APP (não a senha normal).
-                             3) USB: app copia direto se Kindle conectado."
-                        ).size(12.0).color(self.tema.text_secondary));
+                        if self.cabecalho_modal(ui, "KINDLE", "CONFIGURAÇÃO DE ENVIO") {
+                            self.janela_kindle = false;
+                        }
+                        ui.add_space(4.0);
+                        for linha in [
+                            "1) Amazon > Conteúdo e dispositivos > Preferências > Documentos pessoais.",
+                            "Adicione seu e-mail @kindle.com e autorize seu e-mail de envio.",
+                            "2) Use SENHA DE APP (não a senha normal).",
+                            "3) USB: app copia direto se Kindle conectado.",
+                        ] {
+                            ui.label(
+                                egui::RichText::new(linha)
+                                    .font(fonte_mono(9.0))
+                                    .color(self.tema.text_secondary),
+                            );
+                        }
                         ui.add_space(10.0);
                         match kindle::localizar_kindle_usb() {
                             Some(docs) => {
@@ -2259,16 +2724,18 @@ impl MiaApp {
                         ui.add_space(12.0);
                         
                         let campo = |ui: &mut egui::Ui, rotulo: &str, texto: &mut String, senha: bool| {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(rotulo).size(12.0).color(self.tema.text_secondary));
-                                ui.add_space(8.0);
-                                let fonte = egui::FontId::proportional(14.0);
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(rotulo.to_uppercase()).font(fonte_mono(7.5)).strong().color(self.tema.text_muted));
+                                let fonte = fonte_mono(11.0);
+                                let edit = egui::TextEdit::singleline(texto)
+                                    .font(fonte)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(egui::Margin::symmetric(8, 5))
+                                    .background_color(self.tema.bg_deep.gamma_multiply(0.8));
                                 if senha {
-                                    ui.add(egui::TextEdit::singleline(texto).password(true).font(fonte).desired_width(f32::INFINITY)
-                                        );
+                                    ui.add(edit.password(true));
                                 } else {
-                                    ui.add(egui::TextEdit::singleline(texto).font(fonte).desired_width(f32::INFINITY)
-                                        );
+                                    ui.add(edit);
                                 }
                             });
                         };
@@ -2331,34 +2798,35 @@ impl MiaApp {
                         });
                     });
                 });
-            if !open { self.janela_kindle = false; }
         }
         
         // UI Config
         if self.janela_ui {
-            let mut open = true;
-            egui::Window::new("⚙️  Configurações")
-                .open(&mut open)
+            egui::Window::new("Configurações")
+                .title_bar(false)
                 .resizable(false)
                 .collapsible(false)
                 .vscroll(true)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .frame(egui::Frame::NONE
                     .fill(self.tema.bg_elevated)
-                    .corner_radius(egui::CornerRadius::same(16))
-                    .stroke(egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.5)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .stroke(egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.8)))
                     .shadow(egui::epaint::Shadow {
-                        color: self.tema.neon_cyan.gamma_multiply(0.15),
-                        offset: [0, 12],
+                        color: egui::Color32::from_black_alpha(150),
+                        offset: [8, 12],
                         blur: 40,
                         spread: 0,
                     })
-                    .inner_margin(egui::Margin::same(28))
+                    .inner_margin(egui::Margin::same(16))
                 )
                 .show(ctx, |ui| {
+                    ui.set_min_width(430.0);
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("TEMA UJR").size(20.0).strong().color(self.tema.neon_cyan));
-                        ui.add_space(16.0);
+                        if self.cabecalho_modal(ui, "CONFIGURAÇÕES", "APARÊNCIA E PALETA") {
+                            self.janela_ui = false;
+                        }
+                        ui.add_space(4.0);
                         
                         ui.horizontal(|ui| {
                             ui.color_edit_button_srgba(&mut self.tema.neon_cyan);
@@ -2462,7 +2930,6 @@ impl MiaApp {
                         });
                     });
                 });
-            if !open { self.janela_ui = false; }
         }
     }
 }
@@ -2473,7 +2940,19 @@ impl eframe::App for MiaApp {
         let ctx = ui.ctx().clone();
         // Animation time
         let dt = ctx.input(|i| i.stable_dt);
+        self.tempo_pagina += dt as f64;
         self.draw_neon_background(&ctx, ctx.viewport_rect(), dt);
+
+        // Atalho global de busca (Ctrl+K / Cmd+K).
+        let atalho_busca = ctx.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && !i.modifiers.alt
+                && i.key_pressed(egui::Key::K)
+        });
+        if atalho_busca && matches!(self.aba, Aba::Catalogo) {
+            self.foco_busca = true;
+            ctx.request_repaint();
+        }
         
         // Drain messages
         while let Ok(msg) = self.rx.try_recv() {
@@ -2487,6 +2966,7 @@ impl eframe::App for MiaApp {
                 Msg::Obras(o) => {
                     self.obras = o;
                     self.pagina = 0;
+                    self.tempo_pagina = 0.0;
                     self.pedir_capas_pagina();
                 }
                 Msg::Anos(a) => {
@@ -2509,6 +2989,13 @@ impl eframe::App for MiaApp {
                 Msg::CapaPronta { chave, img } => {
                     let tex = ctx.load_texture(&chave, img, egui::TextureOptions::LINEAR);
                     self.capas.insert(chave, tex);
+                }
+                Msg::CapasArteAtualizada(chaves) => {
+                    for chave in &chaves {
+                        self.capas.remove(chave);
+                        self.capas_pedidas.remove(chave);
+                    }
+                    self.pedir_capas_pagina();
                 }
                 Msg::SyncProgresso(s) => { self.subtitulo = s; }
                 Msg::SyncFim(n, t, falhas) => {
@@ -2620,78 +3107,108 @@ impl eframe::App for MiaApp {
         // ===== TOP BAR =====
         let topo = egui::Panel::top("top_bar")
             .frame(egui::Frame::NONE
-                .fill(self.tema.bg_base.gamma_multiply(0.94))
-                .inner_margin(egui::Margin::symmetric(26, 12))
+                .fill(self.tema.bg_base.gamma_multiply(0.96))
+                .inner_margin(egui::Margin::symmetric(26, 10))
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Marca em bloco vermelho (cartaz)
-                    pintar_marca(ui, &self.tema, 62.0, 30.0);
-                    ui.add_space(12.0);
+                    pintar_marca(ui, &self.tema, 66.0, 31.0);
+                    ui.add_space(13.0);
                     ui.vertical(|ui| {
+                        ui.add_space(1.0);
                         ui.label(
                             egui::RichText::new("ARQUIVO REVOLUCIONÁRIO")
-                                .size(9.5)
-                                .strong()
-                                .color(self.tema.text_secondary)
-                                .family(egui::FontFamily::Monospace),
+                                .font(fonte_display(21.0))
+                                .color(self.tema.text_primary),
                         );
-                        ui.label(
-                            egui::RichText::new(format!("Biblioteca digital · v{}", env!("CARGO_PKG_VERSION")))
-                                .size(9.5)
-                                .color(self.tema.text_dim),
-                        );
+                        ui.horizontal(|ui| {
+                            let (ponto, _) = ui.allocate_exact_size(egui::vec2(4.0, 4.0), egui::Sense::hover());
+                            ui.painter().rect_filled(ponto, 0.0, self.tema.neon_magenta);
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "BIBLIOTECA DIGITAL  //  EDIÇÃO {}",
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .font(fonte_mono(8.5))
+                                .color(self.tema.text_muted),
+                            );
+                        });
                     });
                     
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Pulso vermelho (sinal de vida)
-                        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                        let pulso = (self.bg_time as f32 * 1.6).sin() * 0.5 + 0.5;
-                        ui.painter().circle_filled(dot.center(), 2.5, self.tema.neon_cyan);
-                        ui.painter().circle_stroke(
-                            dot.center(),
-                            3.0 + 4.0 * pulso,
-                            egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.35 * (1.0 - pulso))),
-                        );
+                        // Selo de status (cartaz).
+                        let (status_txt, status_cor) = if self.sync_pendente.is_some() || self.indice_pendente.is_some() {
+                            ("SINCRONIZANDO", self.tema.neon_magenta)
+                        } else if self.atividade.is_some() {
+                            ("TRABALHANDO", self.tema.neon_magenta)
+                        } else {
+                            ("ACERVO ONLINE", self.tema.neon_cyan)
+                        };
+                        egui::Frame::NONE
+                            .fill(self.tema.bg_elevated.gamma_multiply(0.9))
+                            .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.12)))
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(9, 5))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                                let pulso = (self.bg_time as f32 * 1.6).sin() * 0.5 + 0.5;
+                                let d = ui.painter();
+                                d.circle_filled(dot.center(), 2.4, self.tema.neon_cyan);
+                                d.circle_stroke(
+                                    dot.center(),
+                                    3.0 + 4.0 * pulso,
+                                    egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.35 * (1.0 - pulso))),
+                                );
+                                ui.label(
+                                    egui::RichText::new(status_txt)
+                                        .font(fonte_mono(8.5))
+                                        .strong()
+                                        .color(status_cor),
+                                );
+                            });
                         ui.add_space(10.0);
-                        // Stats
+                        // Stats do acervo
                         if self.stats.1 > 0 {
-                            ui.label(egui::RichText::new(format!("{} / {} autores", self.stats.0, self.stats.1)).size(11.0).color(self.tema.text_dim));
-                            ui.add_space(16.0);
+                            let (ponto, _) = ui.allocate_exact_size(egui::vec2(4.0, 4.0), egui::Sense::hover());
+                            ui.painter().rect_filled(ponto, 0.0, self.tema.neon_magenta);
+                            ui.add_space(1.0);
+                            ui.label(
+                                egui::RichText::new(format!("{:02}/{} AUTORES", self.stats.0, self.stats.1))
+                                    .font(fonte_mono(8.5))
+                                    .color(self.tema.text_secondary),
+                            );
+                            ui.add_space(8.0);
                         }
                         
                         // Activity bar
                         if let Some((texto, frac)) = self.atividade.clone() {
-                            ui.add_space(16.0);
-                            let w = 280.0;
+                            ui.add_space(8.0);
+                            let w = 250.0;
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&texto).size(11.0).color(self.tema.text_secondary));
+                                ui.label(egui::RichText::new(&texto).font(fonte_mono(9.0)).color(self.tema.text_secondary));
                                 if frac < 0.0 {
                                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 6.0), egui::Sense::hover());
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 5.0), egui::Sense::hover());
                                     let p = ui.painter();
                                     let t = (ctx.input(|i| i.time) * 2.5).sin() * 0.5 + 0.5;
                                     let seg = (w * 0.35).clamp(50.0, 140.0);
                                     let x0 = rect.left() + t as f32 * (w - seg);
-                                    // Neon progress bar
+                                    p.rect_filled(rect, 0.0, self.tema.bg_elevated);
                                     p.rect_filled(
                                         egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x0 + seg, rect.bottom())),
-                                        3.0,
+                                        0.0,
                                         self.tema.neon_cyan,
-                                    );
-                                    p.rect_filled(
-                                        egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x0 + seg, rect.bottom())),
-                                        3.0,
-                                        self.tema.neon_cyan.gamma_multiply(0.3),
                                     );
                                 } else {
                                     ui.add(
                                         egui::ProgressBar::new(frac)
                                             .desired_width(w)
-                                            .desired_height(6.0)
-                                            .text(format!("{:.0}%", frac * 100.0))
-                                            .fill(self.tema.neon_cyan)
-                                            ,
+                                            .desired_height(5.0)
+                                            .text(egui::RichText::new(format!("{:.0}%", frac * 100.0)).font(fonte_mono(8.5)))
+                                            .fill(self.tema.neon_cyan),
                                     );
                                 }
                             });
@@ -2700,90 +3217,158 @@ impl eframe::App for MiaApp {
                 });
             });
 
-        // Fio de impressão na base do cabeçalho + marca vermelha.
+        // Fio de impressão na base do cabeçalho + marcas vermelha e dourada.
         {
             let r = topo.response.rect;
             let p = ui.painter();
             p.hline(
                 r.left()..=r.right(),
                 r.bottom(),
-                egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.07)),
+                egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.09)),
             );
-            p.hline(
-                r.left()..=r.left() + 96.0,
-                r.bottom(),
-                egui::Stroke::new(2.0, self.tema.neon_cyan.gamma_multiply(0.9)),
+            p.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(r.left(), r.bottom() - 1.0), egui::vec2(120.0, 2.0)),
+                0.0,
+                self.tema.neon_cyan,
             );
+            p.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(r.left() + 124.0, r.bottom() - 1.0), egui::vec2(18.0, 2.0)),
+                0.0,
+                self.tema.neon_magenta,
+            );
+            // Estrela discreta no canto direito do fio.
+            let cx = r.right() - 10.0;
+            let cy = r.bottom();
+            for i in 0..4 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
+                p.line_segment(
+                    [
+                        egui::pos2(cx, cy),
+                        egui::pos2(cx + 5.0 * a.cos(), cy + 5.0 * a.sin()),
+                    ],
+                    egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.25)),
+                );
+            }
         }
         
         // ===== SEARCH BAR (Catalog only) =====
         if matches!(self.aba, Aba::Catalogo) {
             egui::Panel::top("search_bar")
                 .frame(egui::Frame::NONE
-                    .fill(self.tema.bg_deep.gamma_multiply(0.78))
+                    .fill(self.tema.bg_deep.gamma_multiply(0.80))
                     .inner_margin(egui::Margin::symmetric(24, 10))
                 )
                 .show(ui, |ui| {
+                    let mut busca_focada = false;
                     let barra = egui::Frame::NONE
-                        .fill(self.tema.bg_elevated.gamma_multiply(0.96))
-                        .corner_radius(egui::CornerRadius::same(14))
-                        .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.08)))
-                        .inner_margin(egui::Margin::symmetric(18, 14))
+                        .fill(self.tema.bg_elevated.gamma_multiply(0.97))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.10)))
+                        .inner_margin(egui::Margin::symmetric(16, 10))
                         .shadow(egui::epaint::Shadow {
-                            color: egui::Color32::from_black_alpha(90),
+                            color: egui::Color32::from_black_alpha(110),
                             offset: [0, 6],
-                            blur: 26,
+                            blur: 24,
                             spread: 0,
                         })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (lupa, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                                let c = lupa.center() - egui::vec2(1.0, 1.0);
-                                ui.painter().circle_stroke(
-                                    c,
-                                    5.5,
-                                    egui::Stroke::new(1.5, self.tema.text_muted),
+                                // Lupa dentro de bloco vermelho (selo).
+                                let (lupa_rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                                let p = ui.painter();
+                                p.rect_filled(lupa_rect, 3.0, self.tema.neon_cyan);
+                                let c = lupa_rect.center() - egui::vec2(1.5, 1.5);
+                                p.circle_stroke(c, 5.0, egui::Stroke::new(1.8, self.tema.creme));
+                                p.line_segment(
+                                    [c + egui::vec2(3.8, 3.8), c + egui::vec2(8.0, 8.0)],
+                                    egui::Stroke::new(2.0, self.tema.creme),
                                 );
-                                ui.painter().line_segment(
-                                    [
-                                        egui::pos2(c.x + 4.0, c.y + 4.0),
-                                        egui::pos2(c.x + 8.5, c.y + 8.5),
-                                    ],
-                                    egui::Stroke::new(1.5, self.tema.text_muted),
-                                );
+                                ui.add_space(4.0);
                                 
+                                let w_campo = (ui.available_width() - 180.0).max(140.0);
                                 let resp_busca = ui.add(
                                     egui::TextEdit::singleline(&mut self.busca_global)
                                         .hint_text("Buscar autor, título, ano…")
-                                        .font(egui::FontId::proportional(15.0))
-                                        .desired_width(f32::INFINITY)
-                                        .background_color(self.tema.bg_deep.gamma_multiply(0.75))
-                                        .margin(egui::Margin::symmetric(10, 6))
+                                        .font(fonte_mono(13.5))
+                                        .desired_width(w_campo)
+                                        .background_color(egui::Color32::TRANSPARENT)
+                                        .margin(egui::Margin::symmetric(8, 6))
+                                        .frame(egui::Frame::NONE)
                                 );
+                                busca_focada = resp_busca.has_focus();
+                                if self.foco_busca {
+                                    resp_busca.request_focus();
+                                    self.foco_busca = false;
+                                }
                                 self.selecionar_tudo_com_ctrl_a(ui, &resp_busca, &self.busca_global);
+                                if resp_busca.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    self.pedir_obras_catalogo();
+                                }
                                 
                                 if !self.busca_global.is_empty() {
-                                    if ui.add(
-                                        egui::Button::new("✕")
-                                            .fill(egui::Color32::TRANSPARENT)
-                                            .corner_radius(egui::CornerRadius::same(6))
-                                            .min_size(egui::vec2(32.0, 32.0))
-                                    ).clicked() {
+                                    let (r, clear) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                                    let clear = clear.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let p = ui.painter();
+                                    if clear.hovered() {
+                                        p.circle_filled(r.center(), 11.0, self.tema.neon_cyan);
+                                    }
+                                    p.text(
+                                        r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "×",
+                                        fonte_mono(14.0),
+                                        if clear.hovered() { self.tema.creme } else { self.tema.text_secondary },
+                                    );
+                                    if clear.clicked() {
                                         self.busca_global.clear();
                                         self.atualizar_view();
                                     }
+                                } else {
+                                    // Atalho em tecla física.
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, 22.0), egui::Sense::hover());
+                                    let p = ui.painter();
+                                    p.rect_filled(r, 3.0, self.tema.bg_deep);
+                                    p.rect_stroke(
+                                        r,
+                                        3.0,
+                                        egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.16)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    p.text(
+                                        r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "CTRL K",
+                                        fonte_mono(8.0),
+                                        self.tema.text_muted,
+                                    );
                                 }
                                 
-                                ui.add_space(12.0);
-                                ui.separator();
-                                ui.add_space(12.0);
+                                ui.add_space(8.0);
+                                let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 22.0), egui::Sense::hover());
+                                ui.painter().rect_filled(sep, 0.0, self.tema.text_primary.gamma_multiply(0.12));
+                                ui.add_space(8.0);
                                 
-                                if !self.filtro_autor.is_empty() || !self.filtro_ano.is_empty() || !self.filtro_titulo.is_empty() || self.autor_selecionado.is_some() {
-                                    if ui.add(
-                                        egui::Button::new(egui::RichText::new("Limpar").size(12.0).color(self.tema.text_secondary))
-                                            .fill(egui::Color32::TRANSPARENT)
-                                            .corner_radius(egui::CornerRadius::same(8))
-                                    ).clicked() {
+                                let tem_limpar = !self.filtro_autor.is_empty()
+                                    || !self.filtro_ano.is_empty()
+                                    || !self.filtro_titulo.is_empty()
+                                    || self.autor_selecionado.is_some()
+                                    || !self.busca_global.is_empty();
+                                if tem_limpar {
+                                    let limpar = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new("LIMPAR")
+                                                .font(fonte_mono(9.0))
+                                                .strong()
+                                                .color(self.tema.neon_magenta),
+                                        )
+                                        .fill(egui::Color32::TRANSPARENT)
+                                        .stroke(egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.35)))
+                                        .corner_radius(egui::CornerRadius::same(4))
+                                        .min_size(egui::vec2(68.0, 26.0)),
+                                    );
+                                    if limpar.clicked() {
                                         self.filtro_autor.clear();
                                         self.filtro_ano.clear();
                                         self.filtro_titulo.clear();
@@ -2792,80 +3377,201 @@ impl eframe::App for MiaApp {
                                         self.autor_selecionado = None;
                                         self.atualizar_view();
                                     }
+                                } else {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new("ENTER ↵")
+                                                .font(fonte_mono(8.0))
+                                                .color(self.tema.text_dim),
+                                        );
+                                    });
                                 }
                             });
                         });
 
-                    // Fio vermelho e luz de varredura na base da busca.
+                    // Fio vermelho, luz de varredura e contorno de foco na busca.
                     let br = barra.response.rect;
                     let p = ui.painter();
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            br.left_top(),
+                            egui::pos2(br.left() + 4.0, br.top()),
+                            egui::pos2(br.left() + 4.0, br.bottom()),
+                            br.left_bottom(),
+                        ],
+                        self.tema.neon_cyan,
+                        egui::Stroke::NONE,
+                    ));
+                    if busca_focada {
+                        p.rect_stroke(
+                            br.expand(1.5),
+                            egui::CornerRadius::same(9),
+                            egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.65)),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    let pulso = (self.bg_time as f32 * 1.1).sin() * 0.5 + 0.5;
                     p.rect_filled(
                         egui::Rect::from_min_size(
-                            egui::pos2(br.left() + 1.0, br.top() + 11.0),
-                            egui::vec2(3.0, br.height() - 22.0),
+                            egui::pos2(br.left() + 4.0, br.bottom() - 2.0),
+                            egui::vec2(br.width() * (0.2 + 0.5 * pulso), 2.0),
                         ),
-                        2.0,
-                        self.tema.neon_cyan,
+                        0.0,
+                        self.tema.neon_cyan.gamma_multiply(0.25 + 0.35 * pulso),
                     );
-                    let pulso = (self.bg_time as f32 * 1.1).sin() * 0.5 + 0.5;
-                    let centro = br.left() + br.width() * (0.2 + 0.6 * pulso);
                     p.rect_filled(
-                        egui::Rect::from_center_size(
-                            egui::pos2(centro, br.bottom()),
-                            egui::vec2(br.width() * 0.34, 2.0),
+                        egui::Rect::from_min_size(
+                            egui::pos2(br.right() - 64.0, br.bottom() - 2.0),
+                            egui::vec2(64.0, 2.0),
                         ),
-                        1.0,
-                        self.tema.neon_cyan.gamma_multiply(0.05 + 0.12 * pulso),
+                        0.0,
+                        self.tema.neon_magenta,
                     );
+
+                    // Chips de filtros ativos.
+                    let tem_ativos = self.autor_selecionado.is_some()
+                        || !self.filtro_ano.is_empty()
+                        || (!self.filtro_titulo.trim().is_empty() && self.autor_selecionado.is_none())
+                        || self.busca_global.trim().len() >= 2;
+                    if tem_ativos {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(7.0, 4.0);
+                            let (marca, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                            ui.painter().rect_filled(marca, 0.0, self.tema.neon_magenta);
+                            ui.label(
+                                egui::RichText::new("FILTROS ATIVOS")
+                                    .font(fonte_mono(8.0))
+                                    .color(self.tema.text_dim),
+                            );
+                            ui.add_space(2.0);
+                            if let Some(autor) = self.autor_selecionado.clone() {
+                                let curto = if autor.chars().count() > 26 {
+                                    format!("{}…", autor.chars().take(25).collect::<String>())
+                                } else { autor };
+                                if chip_remover(ui, &format!("AUTOR · {}", curto.to_uppercase()), &self.tema) {
+                                    self.autor_selecionado = None;
+                                    self.filtro_autor.clear();
+                                    self.filtro_ano.clear();
+                                    self.anos_autor.clear();
+                                    self.atualizar_view();
+                                }
+                            }
+                            if !self.filtro_ano.is_empty() && self.filtro_ano != "Todos os Anos" {
+                                let ano = self.filtro_ano.clone();
+                                if chip_remover(ui, &format!("ANO · {ano}"), &self.tema) {
+                                    self.filtro_ano.clear();
+                                    self.pedir_obras_catalogo();
+                                }
+                            }
+                            if !self.filtro_titulo.trim().is_empty() {
+                                let t = self.filtro_titulo.trim().to_uppercase();
+                                let curto = if t.chars().count() > 24 {
+                                    format!("{}…", t.chars().take(23).collect::<String>())
+                                } else { t };
+                                if chip_remover(ui, &format!("TÍTULO · {curto}"), &self.tema) {
+                                    self.filtro_titulo.clear();
+                                    self.pedir_obras_catalogo();
+                                }
+                            }
+                            if self.busca_global.trim().len() >= 2 {
+                                let t = self.busca_global.trim().to_uppercase();
+                                let curto = if t.chars().count() > 24 {
+                                    format!("{}…", t.chars().take(23).collect::<String>())
+                                } else { t };
+                                if chip_remover(ui, &format!("BUSCA · {curto}"), &self.tema) {
+                                    self.busca_global.clear();
+                                    self.atualizar_view();
+                                }
+                            }
+                        });
+                    }
                 });
         }
         
         // ===== SIDEBAR =====
+        let recolhida = self.sidebar_recolhida;
+        let largura_sidebar = if recolhida { 72.0 } else { 240.0 };
         egui::Panel::left("sidebar")
-            .exact_size(240.0)
+            .exact_size(largura_sidebar)
             .frame(egui::Frame::NONE
-                .fill(self.tema.bg_base.gamma_multiply(0.92))
-                .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.06)))
-                .inner_margin(egui::Margin::symmetric(16, 20))
+                .fill(self.tema.bg_base.gamma_multiply(0.94))
+                .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.08)))
+                .inner_margin(egui::Margin::symmetric(if recolhida { 10 } else { 16 }, 12))
             )
             .show(ui, |ui| {
-                // Espaçamento mais apertado: no tamanho padrão da janela
-                // (1240×780) todas as ações da barra lateral precisam caber.
-                ui.spacing_mut().item_spacing.y = 4.0;
+                // Espaçamento compacto: no tamanho padrão da janela
+                // (1240×780) todas as ações e o rodapé precisam caber.
+                ui.spacing_mut().item_spacing.y = 3.0;
+
+                // Dobrar / desdobrar painel
+                ui.horizontal(|ui| {
+                    if recolhida {
+                        ui.centered_and_justified(|ui| {
+                            if self
+                                .botao_lateral(ui, "»")
+                                .on_hover_text("Expandir barra lateral")
+                                .clicked()
+                            {
+                                self.sidebar_recolhida = false;
+                            }
+                        });
+                    } else {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self
+                                .botao_lateral(ui, "«")
+                                .on_hover_text("Recolher barra lateral")
+                                .clicked()
+                            {
+                                self.sidebar_recolhida = true;
+                            }
+                            ui.label(
+                                egui::RichText::new("PAINEL")
+                                    .font(fonte_mono(7.5))
+                                    .color(self.tema.text_dim),
+                            );
+                        });
+                    }
+                });
 
                 // Marca
                 ui.vertical_centered(|ui| {
-                    ui.add_space(10.0);
-                    pintar_marca(ui, &self.tema, 94.0, 40.0);
-                    ui.add_space(9.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("★").size(9.0).color(self.tema.neon_magenta));
-                        ui.label(
-                            egui::RichText::new("BIBLIOTECA")
-                                .size(9.0)
-                                .strong()
-                                .color(self.tema.text_muted)
-                                .family(egui::FontFamily::Monospace),
-                        );
-                        ui.label(egui::RichText::new("★").size(9.0).color(self.tema.neon_magenta));
-                    });
-                    ui.add_space(18.0);
+                    ui.add_space(if recolhida { 4.0 } else { 8.0 });
+                    if recolhida {
+                        pintar_marca(ui, &self.tema, 46.0, 24.0);
+                    } else {
+                        pintar_marca(ui, &self.tema, 94.0, 40.0);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("★").font(fonte_mono(8.0)).color(self.tema.neon_magenta));
+                            ui.label(
+                                egui::RichText::new("BIBLIOTECA")
+                                    .font(fonte_mono(8.0))
+                                    .strong()
+                                    .color(self.tema.text_secondary),
+                            );
+                            ui.label(egui::RichText::new("★").font(fonte_mono(8.0)).color(self.tema.neon_magenta));
+                        });
+                    }
+                    ui.add_space(if recolhida { 8.0 } else { 10.0 });
                     
                     // Fio de impressão com marca vermelha central
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 2.0), egui::Sense::hover());
                     let p = ui.painter();
                     p.hline(
-                        rect.left() + 18.0..=rect.right() - 18.0,
+                        rect.left() + 4.0..=rect.right() - 4.0,
                         rect.center().y,
-                        egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.11)),
+                        egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.12)),
                     );
                     let meio = rect.center().x;
                     p.hline(
-                        meio - 26.0..=meio + 26.0,
+                        meio - 22.0..=meio + 22.0,
                         rect.center().y,
                         egui::Stroke::new(2.0, self.tema.neon_cyan),
                     );
-                    ui.add_space(20.0);
+                    let (diamante, _) = ui.allocate_exact_size(egui::vec2(4.0, 4.0), egui::Sense::hover());
+                    let _ = diamante;
+                    ui.add_space(if recolhida { 8.0 } else { 10.0 });
                 });
                 
                 // Nav
@@ -2876,52 +3582,71 @@ impl eframe::App for MiaApp {
                 
                 for (aba, icone, titulo, desc) in nav_items {
                     let ativo = self.aba == aba;
-                    let resp = linha_nav(ui, icone, titulo, ativo, &self.tema);
+                    let resp = linha_nav(ui, icone, titulo, ativo, &self.tema, recolhida);
+                    let resp = resp.on_hover_text(desc);
                     if resp.clicked() {
                         self.aba = aba;
+                        self.tempo_pagina = 0.0;
                         self.atualizar_view();
                     }
-                    if resp.hovered() {
-                        resp.on_hover_text(desc);
-                    }
-                    ui.add_space(6.0);
+                    ui.add_space(3.0);
                 }
                 
-                ui.add_space(18.0);
+                ui.add_space(if recolhida { 6.0 } else { 10.0 });
 
                 // Formato global de download
-                ui.horizontal(|ui| {
-                    let (marca, _) = ui.allocate_exact_size(egui::vec2(9.0, 1.0), egui::Sense::hover());
-                    ui.painter().rect_filled(marca, 0.0, self.tema.neon_cyan);
-                    ui.label(
-                        egui::RichText::new("FORMATO DE DOWNLOAD")
-                            .size(9.0)
-                            .strong()
-                            .color(self.tema.text_dim)
-                            .family(egui::FontFamily::Monospace),
+                if recolhida {
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(r, 3.0, self.tema.bg_elevated);
+                    p.rect_stroke(r, 3.0, egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+                    p.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &self.formato,
+                        fonte_mono(9.0),
+                        self.tema.neon_magenta,
                     );
-                });
-                ui.add_space(8.0);
-                let mut sel = self.formato.clone();
-                egui::ComboBox::from_id_salt("fmt_sidebar")
-                    .selected_text(egui::RichText::new(&sel).size(13.0).strong().color(self.tema.neon_cyan))
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for f in crate::converter::FORMATOS {
-                            ui.selectable_value(&mut sel, f.to_string(), f);
-                        }
+                    resp.on_hover_text(format!("Formato global: {}", self.formato));
+                } else {
+                    ui.horizontal(|ui| {
+                        let (marca, _) = ui.allocate_exact_size(egui::vec2(4.0, 10.0), egui::Sense::hover());
+                        ui.painter().rect_filled(marca, 0.0, self.tema.neon_magenta);
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new("FORMATO DE DOWNLOAD")
+                                .font(fonte_mono(8.0))
+                                .strong()
+                                .color(self.tema.text_muted),
+                        );
                     });
-                if sel != self.formato {
-                    self.mudar_formato(&sel);
+                    ui.add_space(4.0);
+                    let mut sel = self.formato.clone();
+                    egui::ComboBox::from_id_salt("fmt_sidebar")
+                        .selected_text(
+                            egui::RichText::new(&sel)
+                                .font(fonte_mono(11.0))
+                                .strong()
+                                .color(self.tema.neon_magenta),
+                        )
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for f in crate::converter::FORMATOS {
+                                ui.selectable_value(&mut sel, f.to_string(), f);
+                            }
+                        });
+                    if sel != self.formato {
+                        self.mudar_formato(&sel);
+                    }
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new("Os próximos downloads usarão este formato.")
+                            .font(fonte_mono(8.0))
+                            .color(self.tema.text_dim),
+                    );
                 }
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Os próximos downloads usarão este formato.")
-                        .size(9.5)
-                        .color(self.tema.text_dim),
-                );
 
-                ui.add_space(24.0);
+                ui.add_space(if recolhida { 8.0 } else { 12.0 });
                 
                 // Divider
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 2.0), egui::Sense::hover());
@@ -2929,28 +3654,30 @@ impl eframe::App for MiaApp {
                 p.hline(
                     rect.left()..=rect.right(),
                     rect.center().y,
-                    egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.09)),
+                    egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.10)),
                 );
                 p.hline(
                     rect.left()..=rect.left() + 22.0,
                     rect.center().y,
-                    egui::Stroke::new(2.0, self.tema.neon_cyan.gamma_multiply(0.85)),
+                    egui::Stroke::new(2.0, self.tema.neon_cyan.gamma_multiply(0.9)),
                 );
-                ui.add_space(16.0);
+                ui.add_space(if recolhida { 8.0 } else { 10.0 });
                 
                 // Actions
-                ui.horizontal(|ui| {
-                    let (marca, _) = ui.allocate_exact_size(egui::vec2(9.0, 1.0), egui::Sense::hover());
-                    ui.painter().rect_filled(marca, 0.0, self.tema.neon_cyan);
-                    ui.label(
-                        egui::RichText::new("AÇÕES")
-                            .size(9.0)
-                            .strong()
-                            .color(self.tema.text_dim)
-                            .family(egui::FontFamily::Monospace),
-                    );
-                });
-                ui.add_space(10.0);
+                if !recolhida {
+                    ui.horizontal(|ui| {
+                        let (marca, _) = ui.allocate_exact_size(egui::vec2(4.0, 10.0), egui::Sense::hover());
+                        ui.painter().rect_filled(marca, 0.0, self.tema.neon_magenta);
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new("AÇÕES")
+                                .font(fonte_mono(8.0))
+                                .strong()
+                                .color(self.tema.text_muted),
+                        );
+                    });
+                    ui.add_space(6.0);
+                }
                 
                 let actions = [
                     (Icone::Sincronizar, "Sincronizar"),
@@ -2960,7 +3687,7 @@ impl eframe::App for MiaApp {
                 ];
                 
                 for (icone, label) in actions {
-                    let resp = linha_acao(ui, icone, label, &self.tema);
+                    let resp = linha_acao(ui, icone, label, &self.tema, recolhida);
                     if resp.clicked() {
                         match label {
                             "Sincronizar" => self.alternar_sync(),
@@ -2970,63 +3697,109 @@ impl eframe::App for MiaApp {
                             _ => {}
                         }
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(3.0);
                 }
                 
                 if let Some(_) = &self.sync_pendente {
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(egui::RichText::new("Sincronizando...").size(11.0).color(self.tema.neon_cyan));
-                    });
+                    ui.add_space(6.0);
+                    if recolhida {
+                        ui.centered_and_justified(|ui| { ui.spinner(); });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("Sincronizando...").font(fonte_mono(9.0)).color(self.tema.neon_magenta));
+                        });
+                    }
                 }
                 if let Some(_) = &self.indice_pendente {
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(egui::RichText::new("Indexando títulos...").size(11.0).color(self.tema.neon_cyan));
-                    });
+                    ui.add_space(6.0);
+                    if recolhida {
+                        ui.centered_and_justified(|ui| { ui.spinner(); });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("Indexando títulos...").font(fonte_mono(9.0)).color(self.tema.neon_magenta));
+                        });
+                    }
                 }
 
-                // Composição construtivista no rodapé + versão.
+                // Rodapé fixo: resumo do acervo, versão e composição construtivista.
                 let restante = ui.available_rect_before_wrap();
-                if restante.height() > 150.0 {
-                    let p = ui.painter();
+                if restante.height() > 38.0 {
+                    let alt = restante.height().min(58.0);
                     let base = egui::Rect::from_min_size(
-                        egui::pos2(restante.left() + 4.0, restante.bottom() - 92.0),
-                        egui::vec2(restante.width() - 8.0, 56.0),
+                        egui::pos2(restante.left(), restante.bottom() - alt),
+                        egui::vec2(restante.width(), alt),
+                    );
+                    let p = ui.painter();
+                    // Fio superior
+                    p.hline(
+                        base.left()..=base.right(),
+                        base.top() + 2.0,
+                        egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.12)),
+                    );
+                    p.hline(
+                        base.left()..=base.left() + base.width() * 0.34,
+                        base.top() + 2.0,
+                        egui::Stroke::new(2.0, self.tema.neon_cyan),
                     );
                     p.rect_filled(
-                        egui::Rect::from_min_size(base.left_top(), egui::vec2(base.width() * 0.5, 1.5)),
+                        egui::Rect::from_min_size(
+                            egui::pos2(base.left() + base.width() * 0.34 + 4.0, base.top() + 1.0),
+                            egui::vec2(6.0, 2.0),
+                        ),
                         0.0,
-                        self.tema.text_primary.gamma_multiply(0.10),
+                        self.tema.neon_magenta,
                     );
-                    p.add(egui::Shape::convex_polygon(
-                        vec![
-                            base.left_bottom(),
-                            egui::pos2(base.left() + base.width() * 0.42, base.top()),
-                            egui::pos2(base.left() + base.width() * 0.84, base.bottom()),
-                        ],
-                        self.tema.neon_cyan.gamma_multiply(0.16),
-                        egui::Stroke::NONE,
-                    ));
-                    p.circle_stroke(
-                        egui::pos2(base.right() - 18.0, base.top() + 16.0),
-                        15.0,
-                        egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.20)),
-                    );
-                    p.circle_filled(
-                        egui::pos2(base.right() - 18.0, base.top() + 16.0),
-                        3.0,
-                        self.tema.neon_magenta.gamma_multiply(0.8),
-                    );
-                    p.text(
-                        egui::pos2(restante.left() + 2.0, restante.bottom() - 8.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        concat!("v", env!("CARGO_PKG_VERSION")),
-                        egui::FontId::monospace(9.0),
-                        self.tema.text_dim,
-                    );
+
+                    if recolhida {
+                        p.text(
+                            egui::pos2(base.center().x, base.bottom() - 8.0),
+                            egui::Align2::CENTER_BOTTOM,
+                            format!("v{}", env!("CARGO_PKG_VERSION")),
+                            fonte_mono(8.0),
+                            self.tema.text_muted,
+                        );
+                        let c = egui::pos2(base.center().x, base.top() + alt * 0.42);
+                        p.circle_stroke(c, 12.0, egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.6)));
+                        p.line_segment(
+                            [c + egui::vec2(-8.0, 8.0), c + egui::vec2(8.0, -8.0)],
+                            egui::Stroke::new(1.5, self.tema.neon_cyan),
+                        );
+                        p.circle_filled(c, 2.5, self.tema.neon_magenta);
+                    } else {
+                        // Monograma geométrico à direita.
+                        let c = egui::pos2(base.right() - 20.0, base.top() + alt * 0.56);
+                        p.circle_stroke(c, 16.0, egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.26)));
+                        p.circle_stroke(c, 10.0, egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.65)));
+                        p.line_segment(
+                            [c + egui::vec2(-13.0, 11.0), c + egui::vec2(13.0, -11.0)],
+                            egui::Stroke::new(1.5, self.tema.neon_cyan.gamma_multiply(0.85)),
+                        );
+                        p.circle_filled(c, 2.5, self.tema.neon_magenta);
+
+                        p.text(
+                            egui::pos2(base.left() + 2.0, base.top() + 12.0),
+                            egui::Align2::LEFT_TOP,
+                            "MIA LAUNCHER",
+                            fonte_display(18.0),
+                            self.tema.text_primary.gamma_multiply(0.9),
+                        );
+                        p.text(
+                            egui::pos2(base.left() + 2.0, base.top() + 32.0),
+                            egui::Align2::LEFT_TOP,
+                            format!("EDIÇÃO {}  //  {} OBRA(S)", env!("CARGO_PKG_VERSION"), self.obras.len()),
+                            fonte_mono(7.5),
+                            self.tema.neon_magenta.gamma_multiply(0.9),
+                        );
+                        p.text(
+                            egui::pos2(base.left() + 2.0, base.top() + 43.0),
+                            egui::Align2::LEFT_TOP,
+                            "ARQUIVO LOCAL · SÉRIE HISTÓRICA",
+                            fonte_mono(7.0),
+                            self.tema.text_dim,
+                        );
+                    }
                 }
             });
         
@@ -3039,88 +3812,188 @@ impl eframe::App for MiaApp {
                     .inner_margin(egui::Margin::symmetric(40, 0)),
             )
             .show(ui, |ui| {
+                // ===== CABEÇALHO DE PÁGINA (cartaz) =====
+                ui.add_space(12.0);
+                let (titulo_pagina, numero_secao, chamada) = match self.aba {
+                    Aba::Catalogo => {
+                        if let Some(autor) = &self.autor_selecionado {
+                            (format!("AUTOR / {}", autor.to_uppercase()), "01", "OBRAS REUNIDAS DO AUTOR SELECIONADO")
+                        } else {
+                            ("CATÁLOGO".to_string(), "01", "ACERVO MARXISTA INTERNACIONAL EM PORTUGUÊS")
+                        }
+                    }
+                    Aba::Downloads => ("DOWNLOADS".to_string(), "02", "ARQUIVOS BAIXADOS NESTE COMPUTADOR"),
+                };
+                let tam_titulo = if titulo_pagina.chars().count() > 30 {
+                    26.0
+                } else if titulo_pagina.chars().count() > 18 {
+                    32.0
+                } else {
+                    38.0
+                };
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            egui::RichText::new(titulo_pagina)
+                                .font(fonte_display(tam_titulo))
+                                .color(self.tema.text_primary),
+                        );
+                        ui.horizontal(|ui| {
+                            let (barra, _) = ui.allocate_exact_size(egui::vec2(28.0, 2.0), egui::Sense::hover());
+                            ui.painter().rect_filled(barra, 0.0, self.tema.neon_cyan);
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(chamada)
+                                    .font(fonte_mono(7.5))
+                                    .color(self.tema.neon_magenta),
+                            );
+                            ui.label(egui::RichText::new("·").font(fonte_mono(7.5)).color(self.tema.text_dim));
+                            ui.label(
+                                egui::RichText::new(self.subtitulo.to_uppercase())
+                                    .font(fonte_mono(7.5))
+                                    .color(self.tema.text_dim),
+                            );
+                        });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(numero_secao)
+                                .font(fonte_display(50.0))
+                                .color(self.tema.neon_cyan.gamma_multiply(0.42)),
+                        );
+                        let (risco, _) = ui.allocate_exact_size(egui::vec2(1.0, 34.0), egui::Sense::hover());
+                        ui.painter().rect_filled(risco, 0.0, self.tema.text_primary.gamma_multiply(0.12));
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("SEÇÃO")
+                                .font(fonte_mono(7.5))
+                                .color(self.tema.text_dim),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+
                 // Controls panel (Catalog only)
                 if matches!(self.aba, Aba::Catalogo) {
                     let filtros = egui::Frame::NONE
-                        .fill(self.tema.bg_elevated.gamma_multiply(0.76))
-                        .corner_radius(egui::CornerRadius::same(12))
-                        .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.07)))
-                        .inner_margin(egui::Margin::symmetric(20, 12))
+                        .fill(self.tema.bg_elevated.gamma_multiply(0.82))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .stroke(egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.08)))
+                        .inner_margin(egui::Margin::symmetric(18, 8))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
+                            ui.set_min_width(ui.available_width().max(200.0));
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.horizontal_wrapped(|ui| {
                                 // Autor filter
-                                let resp_autor = ui.add(
-                                    egui::TextEdit::singleline(&mut self.filtro_autor)
-                                        .hint_text("Filtrar autor…")
-                                        .desired_width(180.0)
-                                        .font(egui::FontId::proportional(14.0))
-                                        
-                                );
-                                self.selecionar_tudo_com_ctrl_a(ui, &resp_autor, &self.filtro_autor);
-                                if ui.add(self.neon_button("Filtrar", false, true)).clicked() {
-                                    self.filtrar_autor();
-                                }
-                                self.autocomplete(ui, &resp_autor, Sugestao::Autor);
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new("AUTOR").font(fonte_mono(7.5)).strong().color(self.tema.text_muted));
+                                    ui.horizontal(|ui| {
+                                        let resp_autor = ui.add(
+                                            egui::TextEdit::singleline(&mut self.filtro_autor)
+                                                .hint_text("Filtrar autor…")
+                                                .desired_width(125.0)
+                                                .font(fonte_mono(11.0))
+                                                .background_color(self.tema.bg_deep.gamma_multiply(0.8))
+                                                .margin(egui::Margin::symmetric(8, 4))
+                                        );
+                                        self.selecionar_tudo_com_ctrl_a(ui, &resp_autor, &self.filtro_autor);
+                                        if ui.add(self.neon_button("Filtrar", false, true)).clicked() {
+                                            self.filtrar_autor();
+                                        }
+                                        self.autocomplete(ui, &resp_autor, Sugestao::Autor);
+                                    });
+                                });
                                 
-                                ui.add_space(16.0);
-                                ui.separator();
-                                ui.add_space(16.0);
+                                ui.add_space(10.0);
+                                let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 34.0), egui::Sense::hover());
+                                ui.painter().rect_filled(sep, 0.0, self.tema.text_primary.gamma_multiply(0.09));
+                                ui.add_space(10.0);
                                 
                                 // Year dropdown
-                                let rotulo_ano = if self.filtro_ano.is_empty() { "Todos os Anos".to_string() } else { self.filtro_ano.clone() };
-                                egui::ComboBox::from_id_salt("filtro_ano")
-                                    .selected_text(&rotulo_ano)
-                                    .width(130.0)
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_label(self.filtro_ano.is_empty(), "Todos os Anos").clicked() {
-                                            self.filtro_ano.clear();
-                                            self.pedir_obras_catalogo();
-                                        }
-                                        for ano in self.anos_autor.clone() {
-                                            if ui.selectable_label(self.filtro_ano == ano, &ano).clicked() {
-                                                self.filtro_ano = ano;
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new("ANO").font(fonte_mono(7.5)).strong().color(self.tema.text_muted));
+                                    let rotulo_ano = if self.filtro_ano.is_empty() { "Todos os Anos".to_string() } else { self.filtro_ano.clone() };
+                                    egui::ComboBox::from_id_salt("filtro_ano")
+                                        .selected_text(egui::RichText::new(&rotulo_ano).font(fonte_mono(11.0)).color(self.tema.neon_magenta))
+                                        .width(98.0)
+                                        .show_ui(ui, |ui| {
+                                            if ui.selectable_label(self.filtro_ano.is_empty(), "Todos os Anos").clicked() {
+                                                self.filtro_ano.clear();
                                                 self.pedir_obras_catalogo();
                                             }
-                                        }
-                                    });
+                                            for ano in self.anos_autor.clone() {
+                                                if ui.selectable_label(self.filtro_ano == ano, &ano).clicked() {
+                                                    self.filtro_ano = ano;
+                                                    self.pedir_obras_catalogo();
+                                                }
+                                            }
+                                        });
+                                });
                                 
-                                ui.add_space(16.0);
-                                ui.separator();
-                                ui.add_space(16.0);
+                                ui.add_space(10.0);
+                                let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 34.0), egui::Sense::hover());
+                                ui.painter().rect_filled(sep, 0.0, self.tema.text_primary.gamma_multiply(0.09));
+                                ui.add_space(10.0);
                                 
                                 // Title filter
-                                let resp_titulo = ui.add(
-                                    egui::TextEdit::singleline(&mut self.filtro_titulo)
-                                        .hint_text("Filtrar título…")
-                                        .desired_width(220.0)
-                                        .font(egui::FontId::proportional(14.0))
-                                        
-                                );
-                                self.selecionar_tudo_com_ctrl_a(ui, &resp_titulo, &self.filtro_titulo);
-                                if ui.add(self.neon_button("Buscar", true, true)).clicked() {
-                                    self.pedir_obras_catalogo();
-                                }
-                                self.autocomplete(ui, &resp_titulo, Sugestao::Titulo);
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new("TÍTULO").font(fonte_mono(7.5)).strong().color(self.tema.text_muted));
+                                    ui.horizontal(|ui| {
+                                        let resp_titulo = ui.add(
+                                            egui::TextEdit::singleline(&mut self.filtro_titulo)
+                                                .hint_text("Filtrar título…")
+                                                .desired_width(145.0)
+                                                .font(fonte_mono(11.0))
+                                                .background_color(self.tema.bg_deep.gamma_multiply(0.8))
+                                                .margin(egui::Margin::symmetric(8, 4))
+                                        );
+                                        self.selecionar_tudo_com_ctrl_a(ui, &resp_titulo, &self.filtro_titulo);
+                                        if ui.add(self.neon_button("Buscar", true, true)).clicked() {
+                                            self.pedir_obras_catalogo();
+                                        }
+                                        self.autocomplete(ui, &resp_titulo, Sugestao::Titulo);
+                                    });
+                                });
                             });
                         });
 
-                    // Marca vermelha no painel de filtros.
+                    // Marca vermelha + detalhe dourado no painel de filtros.
                     {
                         let r = filtros.response.rect;
-                        ui.painter().rect_filled(
+                        let p = ui.painter();
+                        p.add(egui::Shape::convex_polygon(
+                            vec![
+                                r.left_top(),
+                                egui::pos2(r.left() + 4.0, r.top()),
+                                egui::pos2(r.left() + 4.0, r.bottom()),
+                                r.left_bottom(),
+                            ],
+                            self.tema.neon_cyan,
+                            egui::Stroke::NONE,
+                        ));
+                        p.rect_filled(
                             egui::Rect::from_min_size(
-                                egui::pos2(r.left() + 1.0, r.top() + 10.0),
-                                egui::vec2(3.0, r.height() - 20.0),
+                                egui::pos2(r.left() + 4.0, r.top()),
+                                egui::vec2(r.width() - 4.0, 1.5),
                             ),
-                            2.0,
-                            self.tema.neon_cyan.gamma_multiply(0.9),
+                            0.0,
+                            self.tema.neon_magenta.gamma_multiply(0.55),
+                        );
+                        // Cantonete direita (detalhe gráfico).
+                        p.line_segment(
+                            [egui::pos2(r.right() - 14.0, r.bottom() - 4.0), egui::pos2(r.right() - 4.0, r.bottom() - 4.0)],
+                            egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.22)),
+                        );
+                        p.line_segment(
+                            [egui::pos2(r.right() - 4.0, r.bottom() - 14.0), egui::pos2(r.right() - 4.0, r.bottom() - 4.0)],
+                            egui::Stroke::new(1.0, self.tema.text_primary.gamma_multiply(0.22)),
                         );
                     }
-                    ui.add_space(16.0);
+                    ui.add_space(10.0);
                 } else {
-                    ui.add_space(16.0);
-                    ui.label(egui::RichText::new(format!("Arquivos em {}", paths::pasta_docs().display())).size(12.0).color(self.tema.text_muted));
-                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new(format!("Arquivos em {}", paths::pasta_docs().display())).font(fonte_mono(9.0)).color(self.tema.text_muted));
+                    ui.add_space(10.0);
                 }
                 
                 // Pagination
@@ -3128,73 +4001,139 @@ impl eframe::App for MiaApp {
                     let total_paginas = self.obras.len().div_ceil(POR_PAGINA).max(1);
                     self.pagina = self.pagina.min(total_paginas - 1);
                     ui.horizontal(|ui| {
-                        // Contador em estilo técnico.
-                        let (ponto, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
-                        ui.painter().circle_filled(ponto.center(), 2.0, self.tema.neon_cyan);
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(format!("{:02}", self.obras.len()))
-                                .size(12.0)
-                                .strong()
-                                .color(self.tema.text_primary)
-                                .family(egui::FontFamily::Monospace),
+                        // Selo quadrado com o total de obras.
+                        let (quad, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                        let p = ui.painter();
+                        p.rect_filled(quad, 2.0, self.tema.neon_cyan);
+                        p.rect_filled(
+                            egui::Rect::from_min_size(egui::pos2(quad.left(), quad.top()), egui::vec2(quad.width(), 1.5)),
+                            0.0,
+                            self.tema.neon_magenta,
                         );
+                        p.text(
+                            quad.center(),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{:02}", self.obras.len().min(99)),
+                            fonte_mono(9.0),
+                            self.tema.creme,
+                        );
+                        ui.add_space(5.0);
                         ui.label(
                             egui::RichText::new("OBRAS")
-                                .size(9.0)
-                                .color(self.tema.text_dim)
-                                .family(egui::FontFamily::Monospace),
+                                .font(fonte_mono(8.0))
+                                .color(self.tema.text_muted),
                         );
-                        ui.add_space(12.0);
+                        ui.add_space(10.0);
+                        let (risco, _) = ui.allocate_exact_size(egui::vec2(1.0, 12.0), egui::Sense::hover());
+                        ui.painter().rect_filled(risco, 0.0, self.tema.text_primary.gamma_multiply(0.14));
+                        ui.add_space(10.0);
                         ui.label(
-                            egui::RichText::new(format!("PÁGINA {:02}/{:02}", self.pagina + 1, total_paginas))
-                                .size(9.0)
-                                .color(self.tema.text_dim)
-                                .family(egui::FontFamily::Monospace),
+                            egui::RichText::new("PÁGINA")
+                                .font(fonte_mono(8.0))
+                                .color(self.tema.text_muted),
                         );
-                        ui.add_space(14.0);
-                        let (risco, _) = ui.allocate_exact_size(egui::vec2(1.0, 14.0), egui::Sense::hover());
-                        ui.painter().rect_filled(risco, 0.0, self.tema.text_primary.gamma_multiply(0.12));
-                        ui.add_space(14.0);
+                        ui.label(
+                            egui::RichText::new(format!("{:02}", self.pagina + 1))
+                                .font(fonte_display(20.0))
+                                .color(self.tema.neon_magenta),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("/ {:02}", total_paginas))
+                                .font(fonte_mono(8.0))
+                                .color(self.tema.text_dim),
+                        );
+                        ui.add_space(16.0);
 
-                        let window = 3;
+                        let window = 2;
                         let start = self.pagina.saturating_sub(window);
                         let end = (self.pagina + window + 1).min(total_paginas);
                         let mut pages: Vec<usize> = (start..end).collect();
                         if start > 0 { pages.insert(0, 0); pages.insert(1, usize::MAX); }
                         if end < total_paginas { pages.push(usize::MAX); pages.push(total_paginas - 1); }
+                        if self.pagina > 0 {
+                            if ui.add(self.neon_button("‹", false, true).min_size(egui::vec2(26.0, 26.0))).clicked() {
+                                self.pagina -= 1;
+                                self.tempo_pagina = 0.0;
+                                self.pedir_capas_pagina();
+                            }
+                        }
                         for p in pages {
                             if p == usize::MAX {
-                                ui.label(egui::RichText::new("…").color(self.tema.text_dim));
+                                ui.label(egui::RichText::new("…").font(fonte_mono(9.0)).color(self.tema.text_dim));
                             } else {
                                 let active = p == self.pagina;
+                                let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 26.0), egui::Sense::click());
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let pt = ui.painter();
                                 let label = (p + 1).to_string();
-                                let btn = if active {
-                                    self.neon_button(&label, true, true)
-                                } else {
-                                    self.neon_button(&label, false, true)
-                                };
-                                let resp = ui.add(btn.min_size(egui::vec2(30.0, 30.0)));
                                 if active {
                                     let pulso = (self.bg_time as f32 * 1.3).sin() * 0.5 + 0.5;
-                                    ui.painter().rect_stroke(
-                                        resp.rect.expand(1.5),
-                                        egui::CornerRadius::same(9),
-                                        egui::Stroke::new(
-                                            1.0,
-                                            self.tema.neon_cyan.gamma_multiply(0.15 + 0.20 * pulso),
+                                    pt.add(egui::Shape::convex_polygon(
+                                        vec![
+                                            r.left_top(),
+                                            r.right_top(),
+                                            egui::pos2(r.right(), r.bottom() - 5.0),
+                                            egui::pos2(r.right() - 5.0, r.bottom()),
+                                            r.left_bottom(),
+                                        ],
+                                        self.tema.neon_cyan,
+                                        egui::Stroke::NONE,
+                                    ));
+                                    pt.rect_filled(
+                                        egui::Rect::from_min_size(
+                                            egui::pos2(r.left(), r.top()),
+                                            egui::vec2(r.width(), 1.5),
                                         ),
+                                        0.0,
+                                        self.tema.neon_magenta,
+                                    );
+                                    pt.text(
+                                        r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        &label,
+                                        fonte_mono(10.0),
+                                        self.tema.creme,
+                                    );
+                                    pt.rect_stroke(
+                                        r.expand(1.5),
+                                        3.0,
+                                        egui::Stroke::new(1.0, self.tema.neon_cyan.gamma_multiply(0.12 + 0.20 * pulso)),
                                         egui::StrokeKind::Outside,
                                     );
-                                }
-                                if resp.clicked() && !active {
-                                    self.pagina = p;
-                                    self.pedir_capas_pagina();
+                                } else {
+                                    if resp.hovered() {
+                                        pt.rect_filled(r, 3.0, self.tema.bg_glass);
+                                        pt.rect_stroke(
+                                            r,
+                                            3.0,
+                                            egui::Stroke::new(1.0, self.tema.neon_magenta.gamma_multiply(0.45)),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    pt.text(
+                                        r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        &label,
+                                        fonte_mono(10.0),
+                                        if resp.hovered() { self.tema.creme } else { self.tema.text_secondary },
+                                    );
+                                    if resp.clicked() {
+                                        self.pagina = p;
+                                        self.tempo_pagina = 0.0;
+                                        self.pedir_capas_pagina();
+                                    }
                                 }
                             }
                         }
+                        if self.pagina + 1 < total_paginas {
+                            if ui.add(self.neon_button("›", false, true).min_size(egui::vec2(26.0, 26.0))).clicked() {
+                                self.pagina += 1;
+                                self.tempo_pagina = 0.0;
+                                self.pedir_capas_pagina();
+                            }
+                        }
                     });
-                    ui.add_space(14.0);
+                    ui.add_space(10.0);
                 }
                 
                 // Grid

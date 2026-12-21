@@ -61,7 +61,6 @@ pub struct MiaApp {
     janela_ui: bool,
     janela_erro: Option<String>,
     janela_ok: Option<String>,
-    repo_github: String,
     verificando_update: bool,
     update_check_manual: bool,
     update_disponivel: Option<updater::Release>,
@@ -227,10 +226,6 @@ impl MiaApp {
             janela_ui: false,
             janela_erro: None,
             janela_ok: None,
-            repo_github: {
-                let r = get_str(&ui_cfg, "github_repo");
-                if r.is_empty() { updater::REPO_PADRAO.to_string() } else { r }
-            },
             verificando_update: false,
             update_check_manual: false,
             update_disponivel: None,
@@ -907,7 +902,8 @@ impl MiaApp {
         if manual {
             self.subtitulo = "Verificando atualizações…".into();
         }
-        let repo = self.repo_github.clone();
+        // A verificação de atualizações usa sempre o repositório oficial.
+        let repo = updater::REPO_PADRAO.to_string();
         self.spawn(move |tx| match updater::buscar(&repo) {
             Ok(r) => { let _ = tx.send(Msg::UpdateResultado(r)); }
             Err(e) => { let _ = tx.send(Msg::UpdateErro(e)); }
@@ -981,11 +977,14 @@ impl MiaApp {
                     .size(11.0)
                     .color(self.tema.text_secondary),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.repo_github)
-                    .hint_text("usuario/repo")
-                    .desired_width(190.0)
-                    .font(egui::FontId::proportional(11.0)),
+            ui.hyperlink_to(
+                egui::RichText::new(format!(
+                    "github.com/{}",
+                    updater::REPO_PADRAO
+                ))
+                .size(11.0)
+                .color(self.tema.neon_magenta),
+                format!("https://github.com/{}", updater::REPO_PADRAO),
             );
         });
         ui.add_space(4.0);
@@ -2920,7 +2919,7 @@ impl MiaApp {
                                     self.tema.salvar();
                                     let mut cfg = carregar_ui_config();
                                     cfg.insert("capa_escala".into(), serde_json::json!(self.capa_escala));
-                                    cfg.insert("github_repo".into(), serde_json::json!(self.repo_github.trim()));
+                                    cfg.insert("github_repo".into(), serde_json::json!(updater::REPO_PADRAO));
                                     cfg.insert("update_auto".into(), serde_json::json!(self.update_auto));
                                     salvar_ui_config(&cfg);
                                     aplicar_visuals(ctx, &self.tema);

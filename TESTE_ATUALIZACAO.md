@@ -14,16 +14,19 @@ interrompido não é aplicado por engano.
 
 ## Pelo aplicativo
 
-1. Abra **Configurações → Atualizações**.
-2. Troque o **Repositório** para `JooJinT3/mia-launcher-rs-test`.
-3. Clique em **Verificar atualizações**.
-4. Resultado esperado: **Nova versão disponível: v9.9.9**.
-5. Clique em **Baixar**, aguarde 100% e clique em **Reiniciar e atualizar**.
-6. Na abertura seguinte o app deve aplicar o `.new`; a tag aplicada fica em
-   `MIA-DADOS/ui_config.json` (`update_aplicado_tag`) para não repetir o aviso.
-7. Depois do teste, volte o repositório para `JooJinT3/mia-launcher-rs`.
+O app verifica atualizações sempre pelo repositório oficial
+(`JooJinT3/mia-launcher-rs`), exibido como link somente leitura em
+**Configurações → Atualizações**. Qualquer valor antigo salvo em
+`github_repo` (`ui_config.json`) é ignorado e regravado como o oficial.
+
+Com a release oficial atual, o resultado esperado é **já está na versão mais
+recente**. Para testar o fluxo de download/aplicação, use os passos de
+verificação manual abaixo.
 
 ## Pela linha de comando
+
+O repositório de teste fictício (`v9.9.9`) continua disponível apenas para
+desenvolvimento, passado explicitamente como argumento:
 
 ```powershell
 mia-launcher-rs.exe --check-update JooJinT3/mia-launcher-rs-test
